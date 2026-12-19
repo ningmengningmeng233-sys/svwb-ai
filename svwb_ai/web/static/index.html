@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>影之诗：超凡世界 · AI 精算试炼台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <h1>影之诗：超凡世界 · AI 精算试炼台</h1>
+        <p class="subtitle">127.0.0.1 本地离线引擎 · 双回合混合搜索 + 贝叶斯对手透视</p>
+      </div>
+    </div>
+    <div class="match-setup">
+      <label class="ctrl-group">
+        <span>我方卡组</span>
+        <select id="myDeckSelect"></select>
+      </label>
+      <label class="ctrl-group">
+        <span>敌方 AI 卡组</span>
+        <select id="oppDeckSelect"></select>
+      </label>
+      <label class="ctrl-group">
+        <span>先手</span>
+        <select id="firstSelect">
+          <option value="0">我方先手</option>
+          <option value="1">敌方先手</option>
+        </select>
+      </label>
+      <button id="btnToggleImport" class="btn btn-secondary" type="button">粘贴卡组码</button>
+      <button id="btnNewMatch" class="btn btn-primary" type="button">开始新对局</button>
+    </div>
+  </header>
+
+  <section id="importDrawer" class="import-drawer hidden">
+    <div class="drawer-inner">
+      <div class="drawer-head">
+        <h2>导入自定义卡组（支持国服码 / BYD1- / 官方分享链接 / JSON）</h2>
+        <button id="btnCloseImport" class="btn btn-ghost" type="button">收起</button>
+      </div>
+      <div class="drawer-body">
+        <textarea id="deckCodeInput" rows="3" placeholder="在此粘贴卡组码（例如 BYD1-... 或 2.4.xxx... 或分享链接）"></textarea>
+        <div class="drawer-actions">
+          <button id="btnParseDeck" class="btn btn-secondary" type="button">解析并校验</button>
+          <button id="btnApplyMyDeck" class="btn btn-primary" type="button" disabled>设为我方出战卡组</button>
+          <span id="importSummary" class="import-summary"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <section class="arena">
+      <!-- 敌方状态栏 -->
+      <div class="leader-bar opp-bar">
+        <div class="leader-meta">
+          <span class="badge badge-opp" id="oppClassBadge">敌方</span>
+          <strong id="oppDeckTitle">未开局</strong>
+          <span class="stat-pill hp-pill">生命 <b id="oppHp">--</b></span>
+          <span class="stat-pill">PP <b id="oppPp">--/--</b></span>
+          <span class="stat-pill">手牌 <b id="oppHandCount">--</b></span>
+          <span class="stat-pill">牌库 <b id="oppDeckCount">--</b></span>
+          <span class="stat-pill">EP <b id="oppEvo">--</b> · SEP <b id="oppSevo">--</b></span>
+        </div>
+        <div class="turn-pill" id="turnBadge">等待开局</div>
+      </div>
+
+      <!-- 敌方战场 -->
+      <div class="board-zone">
+        <div class="zone-label">敌方战场（点击此处配合上方攻击指令）</div>
+        <div id="oppBoard" class="board-slots"></div>
+      </div>
+
+      <!-- 中央战况横幅 -->
+      <div id="phaseBanner" class="phase-banner">
+        <span>请点击右上角「开始新对局」进入试炼</span>
+      </div>
+
+      <!-- 我方战场 -->
+      <div class="board-zone">
+        <div class="zone-label">我方战场</div>
+        <div id="myBoard" class="board-slots"></div>
+      </div>
+
+      <!-- 我方状态栏 -->
+      <div class="leader-bar my-bar">
+        <div class="leader-meta">
+          <span class="badge badge-me" id="myClassBadge">我方</span>
+          <strong id="myDeckTitle">未开局</strong>
+          <span class="stat-pill hp-pill">生命 <b id="myHp">--</b></span>
+          <span class="stat-pill pp-pill">PP <b id="myPp">--/--</b></span>
+          <span class="stat-pill">EP <b id="myEvo">--</b> · SEP <b id="mySevo">--</b></span>
+          <span class="stat-pill">墓场 <b id="myShadows">--</b></span>
+        </div>
+        <div class="my-quick-btns">
+          <button id="btnAiAnalyze" class="btn btn-secondary" type="button" disabled>AI 深度精算</button>
+          <button id="btnEndTurn" class="btn btn-warn" type="button" disabled>结束回合</button>
+        </div>
+      </div>
+
+      <!-- 我方手牌 -->
+      <div class="hand-zone">
+        <div class="zone-label">我方手牌（可点选下方合法指令执行）</div>
+        <div id="myHand" class="hand-cards"></div>
+      </div>
+
+      <!-- 合法指令列表 -->
+      <div class="actions-zone">
+        <div class="zone-label">当前可执行动作</div>
+        <div id="legalActions" class="legal-actions"></div>
+      </div>
+    </section>
+
+    <aside class="advisor-panel">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>AI 参谋透视</h2>
+          <span id="routedModelBadge" class="model-badge">待机</span>
+        </div>
+
+        <div id="lethalAlert" class="lethal-alert hidden">
+          ⚡ 检测到确定必杀路线！按以下顺序可直接终结对手
+        </div>
+
+        <div class="winrate-box">
+          <div class="winrate-head">
+            <span>当前评估胜率</span>
+            <strong id="winProbText">--%</strong>
+          </div>
+          <div class="progress-track">
+            <div id="winProbBar" class="progress-fill" style="width: 50%"></div>
+          </div>
+          <div class="latency-row">
+            <span>推演耗时：<b id="elapsedMs">--</b> ms</span>
+            <button id="btnExecAiStep" class="btn btn-primary btn-sm" type="button" disabled>执行推荐一步</button>
+          </div>
+        </div>
+
+        <div class="sub-block">
+          <h3>推荐操作序列</h3>
+          <ol id="aiStepsList" class="steps-list">
+            <li class="muted">开局后自动推演当前回合最佳路线</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>贝叶斯对手画像</h2>
+          <span class="muted-tag">仅基于公开亮牌</span>
+        </div>
+        <div id="oppArchList" class="arch-list">
+          <div class="muted">等待对手亮出卡牌线索…</div>
+        </div>
+        <div class="sub-block">
+          <h3>下回合高危威胁预警</h3>
+          <ul id="oppWarningsList" class="warnings-list">
+            <li class="muted">暂无高费威胁预警</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>对局流水日志</h2>
+        </div>
+        <div id="matchLogs" class="match-logs"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
