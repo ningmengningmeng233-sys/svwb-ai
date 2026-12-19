@@ -22,3 +22,7 @@ logs/
 *.log
 .DS_Store
 Thumbs.db
+
+# Colab binary model weights (keep eval_report.json tracked)
+models/**/*.pt
+models/**/*.onnx

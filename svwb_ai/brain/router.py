@@ -528,6 +528,20 @@ class BrainRouter:
                 break
         return steps
 
+    def _peek_routed_model(self, my_class: int, my_deck_cards: list[int]) -> str:
+        """零 IO 预判路由模型名，避免必杀快路径触发冷加载 ONNX 拖慢 <=50ms 延迟。"""
+        ace_id, _ = self._reg.match_ace_archetype(
+            my_class, my_deck_cards, threshold=self._ace_threshold
+        )
+        if not ace_id:
+            return "heuristic_teacher_fallback"
+        if ace_id in self._net_servers or ace_id in self._engines:
+            return ace_id
+        pack = self._models_dir / ace_id
+        if (pack / "model.onnx").is_file() or (pack / "model.pt").is_file():
+            return ace_id
+        return "heuristic_teacher_fallback"
+
     def decide(
         self,
         game: swb_core.Game,
@@ -549,9 +563,8 @@ class BrainRouter:
             top_k=3,
         )
 
-        routed_model, net_server = self._resolve_model(my_class, my_deck_cards)
-
         if game.terminated:
+            routed_model = self._peek_routed_model(my_class, my_deck_cards)
             elapsed = (time.perf_counter() - t0) * 1000.0
             win_p = 1.0 if game.winner == game.decision_player else 0.0
             return BrainDecision(
@@ -567,6 +580,7 @@ class BrainRouter:
 
         legal = game.legal_actions()
         if not legal:
+            routed_model = self._peek_routed_model(my_class, my_deck_cards)
             elapsed = (time.perf_counter() - t0) * 1000.0
             return BrainDecision(
                 recommended_action=END_TURN,
@@ -579,7 +593,7 @@ class BrainRouter:
                 elapsed_ms=elapsed,
             )
 
-        # 1. 急速必杀剪枝路径（不经过网络推演，确保 <= 50ms 瞬时出招）
+        # 1. 急速必杀剪枝路径（先于 ONNX 冷加载执行，确保 <= 50ms 瞬时出招）
         try:
             lethal_found, _bound, _opp_hp = self._lethal_probe.lethal_check(game, budget=4000)
         except Exception:
@@ -600,6 +614,7 @@ class BrainRouter:
                             q_value=1.0,
                         )
                     ]
+                routed_model = self._peek_routed_model(my_class, my_deck_cards)
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 return BrainDecision(
                     recommended_action=steps_cn[0].action_id,
@@ -611,6 +626,8 @@ class BrainRouter:
                     opp_warnings_cn=opp_profile.warnings_cn,
                     elapsed_ms=elapsed,
                 )
+
+        routed_model, net_server = self._resolve_model(my_class, my_deck_cards)
 
         # 2. 弹性双回合混合搜索路径（根据时间预算自适应缩放 worlds & beam）
         remaining_budget = max(200, int(time_budget_ms) - int((time.perf_counter() - t0) * 1000.0))
