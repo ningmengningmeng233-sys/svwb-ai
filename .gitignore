@@ -1,0 +1,24 @@
+# Rust build artifacts
+target/
+vendor/swb-core/target/
+**/*.rs.bk
+
+# Python bytecode & compiled extensions
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+*.so
+*.dll
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime artifacts & models
+models/*.pt
+models/*.onnx
+logs/
+*.log
+.DS_Store
+Thumbs.db
