@@ -1,0 +1,307 @@
+"""Colab H100/A100 远端全火力炼丹工作器：编译 Rust 引擎、BF16/TF32 加速、Stage A/B/C 训练与打包。"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+from typing import Any
+
+import torch
+
+from svwb_ai.decks import DeckRegistry, DeckSpec
+from svwb_ai.rl.distill import DistillConfig, run_stage_a_distillation
+from svwb_ai.rl.gates import GateConfig, GateReport, evaluate_five_gates
+from svwb_ai.rl.ppo_league import PPOConfig, run_stage_b_ppo_league
+
+_DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+PRESETS: dict[str, dict[str, int]] = {
+    "full": {
+        "distill_games": 512,
+        "sparring_games": 512,
+        "distill_epochs": 8,
+        "ppo_updates": 80,
+        "num_envs": 2048,
+        "rollout_steps": 64,
+        "crn_pairs": 200,
+        "legality_games": 1000,
+    },
+    "fast": {
+        "distill_games": 64,
+        "sparring_games": 64,
+        "distill_epochs": 3,
+        "ppo_updates": 12,
+        "num_envs": 256,
+        "rollout_steps": 32,
+        "crn_pairs": 40,
+        "legality_games": 100,
+    },
+}
+
+
+def configure_cuda_acceleration() -> dict[str, Any]:
+    """启用 PyTorch TF32 与检查 BF16/AMP CUDA 加速能力。"""
+    cuda_ok = torch.cuda.is_available()
+    bf16_ok = bool(cuda_ok and torch.cuda.is_bf16_supported())
+    device_name = torch.cuda.get_device_name(0) if cuda_ok else "cpu"
+    if cuda_ok:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
+    return {
+        "cuda": cuda_ok,
+        "bf16": bf16_ok,
+        "device_name": device_name,
+        "cpu_count": os.cpu_count() or 4,
+    }
+
+
+def _find_cargo_bin() -> str | None:
+    found = shutil.which("cargo")
+    if found:
+        return found
+    home_cargo = Path.home() / ".cargo" / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
+    if home_cargo.is_file():
+        cargo_dir = str(home_cargo.parent)
+        if cargo_dir not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = cargo_dir + os.pathsep + os.environ.get("PATH", "")
+        return str(home_cargo)
+    return None
+
+
+def ensure_rust_and_build_swb_core(
+    repo_root: Path,
+    cargo_profile: str = "release",
+) -> Path:
+    """在 Colab Linux 上自动安装 Rust 工具链（如缺失）并编译拷贝 svwb_ai/swb_core.so。"""
+    cargo_bin = _find_cargo_bin()
+    if cargo_bin is None:
+        if os.name == "nt":
+            raise RuntimeError("Windows 环境未检测到 cargo，请先加载 Rust 工具链环境")
+        install_cmd = (
+            "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs "
+            "| sh -s -- -y --default-toolchain stable"
+        )
+        subprocess.run(["bash", "-lc", install_cmd], check=True)
+        cargo_bin = _find_cargo_bin()
+        if cargo_bin is None:
+            raise RuntimeError("rustup 安装完成但仍未找到 cargo 可执行文件")
+
+    crate_dir = repo_root / "vendor" / "swb-core"
+    cmd = [cargo_bin, "build", "--features", "python-numpy"]
+    if cargo_profile == "release":
+        cmd.append("--release")
+    else:
+        cmd.extend(["--profile", cargo_profile])
+
+    subprocess.run(cmd, cwd=str(crate_dir), check=True)
+
+    target_dir = crate_dir / "target" / cargo_profile
+    if os.name == "nt":
+        src_lib = target_dir / "swb_core.dll"
+        dst_lib = repo_root / "svwb_ai" / "swb_core.pyd"
+    elif sys.platform == "darwin":
+        src_lib = target_dir / "libswb_core.dylib"
+        dst_lib = repo_root / "svwb_ai" / "swb_core.so"
+    else:
+        src_lib = target_dir / "libswb_core.so"
+        dst_lib = repo_root / "svwb_ai" / "swb_core.so"
+
+    if not src_lib.is_file():
+        raise FileNotFoundError(f"Rust 编译产物未找到：{src_lib}")
+
+    dst_lib.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_lib, dst_lib)
+    return dst_lib
+
+
+def _register_custom_decks_into_registry(custom_decks_path: Path | None) -> None:
+    """将 data/decks/custom_decks.json 中的自定义卡组注入默认注册表，复用已有 RL 管线。"""
+    if custom_decks_path is None or not custom_decks_path.is_file():
+        return
+    raw = json.loads(custom_decks_path.read_text(encoding="utf-8"))
+    registry = DeckRegistry.default()
+    for row in raw.get("decks", []):
+        spec = DeckSpec(
+            id=str(row["id"]),
+            name=str(row["name"]),
+            class_id=int(row["class_id"]),
+            cards=[int(x) for x in row["cards"]],
+            archetype=str(row.get("archetype", "custom")),
+            log_prior=float(row.get("log_prior", 0.0)),
+            key_cards=[int(x) for x in row.get("key_cards", [])],
+            description=str(row.get("description", "")),
+        )
+        registry._aces[spec.id] = spec  # noqa: SLF001
+
+
+def _package_outputs(
+    models_dir: Path,
+    deck_ids: list[str],
+    out_tar: Path,
+) -> Path:
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(out_tar, "w:gz", compresslevel=6) as tf:
+        sparring_pt = models_dir / "sparring_net" / "model.pt"
+        if sparring_pt.is_file():
+            tf.add(sparring_pt, arcname="models/sparring_net/model.pt", recursive=False)
+
+        for deck_id in deck_ids:
+            deck_dir = models_dir / deck_id
+            for fname in ("model.pt", "model.onnx", "eval_report.json"):
+                fpath = deck_dir / fname
+                if fpath.is_file():
+                    tf.add(fpath, arcname=f"models/{deck_id}/{fname}", recursive=False)
+    return out_tar
+
+
+def run_remote_training(
+    decks: list[str],
+    preset: str = "full",
+    repo_root: Path | None = None,
+    out_tar: Path = Path("/content/svwb_out.tar.gz"),
+    cargo_profile: str = "release",
+    distill_games: int | None = None,
+    sparring_games: int | None = None,
+    ppo_updates: int | None = None,
+    num_envs: int | None = None,
+    crn_pairs: int | None = None,
+    threads: int | None = None,
+    skip_build: bool = False,
+) -> dict[str, GateReport]:
+    """在 Colab GPU 上执行全套 Stage A -> Stage B -> Stage C 训练与产物打包。"""
+    root = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
+    if preset not in PRESETS:
+        raise ValueError(f"不支持的预设：{preset}")
+    p = PRESETS[preset]
+
+    if not skip_build:
+        ensure_rust_and_build_swb_core(root, cargo_profile=cargo_profile)
+
+    hw = configure_cuda_acceleration()
+    n_threads = int(threads or min(16, max(4, hw["cpu_count"])))
+    _register_custom_decks_into_registry(root / "data" / "decks" / "custom_decks.json")
+
+    models_dir = root / "models"
+    sparring_dir = models_dir / "sparring_net"
+    sparring_dir.mkdir(parents=True, exist_ok=True)
+    shared_sparring_pt = sparring_dir / "model.pt"
+
+    d_games = int(distill_games if distill_games is not None else p["distill_games"])
+    s_games = int(sparring_games if sparring_games is not None else p["sparring_games"])
+    b_updates = int(ppo_updates if ppo_updates is not None else p["ppo_updates"])
+    b_envs = int(num_envs if num_envs is not None else p["num_envs"])
+    c_pairs = int(crn_pairs if crn_pairs is not None else p["crn_pairs"])
+
+    reports: dict[str, GateReport] = {}
+    for deck_id in decks:
+        deck_dir = models_dir / deck_id
+        deck_dir.mkdir(parents=True, exist_ok=True)
+
+        distill_cfg = DistillConfig(
+            games=d_games,
+            sparring_games=s_games,
+            epochs=p["distill_epochs"],
+            out_dir=deck_dir,
+            threads=n_threads,
+            amp=True,
+            sparring_ckpt=shared_sparring_pt,
+        )
+        stage_a_pt, returned_sparring = run_stage_a_distillation(deck_id, distill_cfg)
+        if not shared_sparring_pt.is_file() and returned_sparring.is_file():
+            shutil.copy2(returned_sparring, shared_sparring_pt)
+
+        ppo_cfg = PPOConfig(
+            num_envs=b_envs,
+            rollout_steps=p["rollout_steps"],
+            total_updates=b_updates,
+            threads=n_threads,
+            amp=True,
+            out_dir=deck_dir,
+            save_onnx=True,
+        )
+        best_pt = run_stage_b_ppo_league(
+            deck_id=deck_id,
+            init_ckpt=stage_a_pt,
+            sparring_ckpt=shared_sparring_pt,
+            cfg=ppo_cfg,
+        )
+
+        final_pt = deck_dir / "model.pt"
+        final_onnx = deck_dir / "model.onnx"
+        if best_pt.resolve() != final_pt.resolve():
+            shutil.copy2(best_pt, final_pt)
+        best_onnx = best_pt.with_suffix(".onnx")
+        if best_onnx.is_file() and best_onnx.resolve() != final_onnx.resolve():
+            shutil.copy2(best_onnx, final_onnx)
+
+        gate_cfg = GateConfig(
+            legality_games=p["legality_games"],
+            crn_pairs=c_pairs,
+            threads=min(8, n_threads),
+        )
+        report = evaluate_five_gates(
+            deck_id=deck_id,
+            candidate_ckpt=final_pt,
+            baseline_ckpt=None,
+            cfg=gate_cfg,
+        )
+        (deck_dir / "eval_report.json").write_text(
+            json.dumps(asdict(report), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        reports[deck_id] = report
+
+    _package_outputs(models_dir, decks, Path(out_tar))
+    return reports
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Colab H100/A100 全火力训练工作器")
+    parser.add_argument(
+        "--decks",
+        default="dragon_ramp,rune_experiment,sword_midrange",
+        help="逗号分隔的训练卡组 ID 列表",
+    )
+    parser.add_argument("--preset", choices=("full", "fast"), default="full")
+    parser.add_argument("--cargo-profile", default="release")
+    parser.add_argument("--distill-games", type=int, default=None)
+    parser.add_argument("--sparring-games", type=int, default=None)
+    parser.add_argument("--ppo-updates", type=int, default=None)
+    parser.add_argument("--num-envs", type=int, default=None)
+    parser.add_argument("--crn-pairs", type=int, default=None)
+    parser.add_argument("--threads", type=int, default=None)
+    parser.add_argument("--repo-root", default=str(_DEFAULT_REPO_ROOT))
+    parser.add_argument("--out-tar", default="/content/svwb_out.tar.gz")
+    parser.add_argument("--skip-build", action="store_true")
+    args = parser.parse_args(argv)
+
+    deck_ids = [d.strip() for d in args.decks.split(",") if d.strip()]
+    reports = run_remote_training(
+        decks=deck_ids,
+        preset=args.preset,
+        repo_root=Path(args.repo_root),
+        out_tar=Path(args.out_tar),
+        cargo_profile=args.cargo_profile,
+        distill_games=args.distill_games,
+        sparring_games=args.sparring_games,
+        ppo_updates=args.ppo_updates,
+        num_envs=args.num_envs,
+        crn_pairs=args.crn_pairs,
+        threads=args.threads,
+        skip_build=args.skip_build,
+    )
+    summary = {k: {"passed": v.passed, "winrate_delta": v.winrate_delta} for k, v in reports.items()}
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if all(v.passed for v in reports.values()) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
