@@ -258,23 +258,27 @@ def test_actuator_popup_desync_cancel_and_f12_halt():
     ctrl_c = ActuatorController.for_test(mouse=mouse_c)
     assert ctrl_c.enable(clean_ledger)[0] is True
 
+    pressed_at: list[float] = []
+
     def _trigger_f12_soon() -> None:
         time.sleep(0.012)
+        pressed_at.append(time.perf_counter())
         backend_c.press_key(VK_F12)
 
     t = threading.Thread(target=_trigger_f12_soon, daemon=True)
-    t0 = time.perf_counter()
     t.start()
     res_f12 = ctrl_c.execute_single_action_closed_loop(
         0,
         snap_before,
         lambda: snap_after,
     )
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    t_done = time.perf_counter()
     t.join(timeout=1.0)
+    assert len(pressed_at) == 1
+    halt_latency_ms = (t_done - pressed_at[0]) * 1000.0
     assert res_f12.status == "emergency_stopped"
     assert ctrl_c.is_enabled is False
-    assert elapsed_ms < 50.0, f"F12 急停耗时 {elapsed_ms:.1f}ms 超过 50ms 上限"
+    assert halt_latency_ms < 50.0, f"F12 急停耗时 {halt_latency_ms:.1f}ms 超过 50ms 上限"
     assert len(backend_c.left_clicks) == 0
 
     # F11 暂停切换验证

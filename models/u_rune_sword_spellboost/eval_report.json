@@ -1,0 +1,37 @@
+{
+  "deck_id": "u_rune_sword_spellboost",
+  "passed": false,
+  "legality_errors": 0,
+  "legality_games": 1000,
+  "lethal_pass_rate": 1.0,
+  "lethal_solved": 100,
+  "lethal_total": 100,
+  "tactical_top1": 0.5333333333333333,
+  "tactical_q_regret": 0.05177401776697176,
+  "tactical_total": 120,
+  "candidate_winrate": 0.5,
+  "baseline_winrate": 0.5,
+  "winrate_delta": 0.0,
+  "crn_games": 40,
+  "latency_ms_p95": 4.425838500628743,
+  "details": {
+    "raw_policy_lethal_rate": 0.6,
+    "eval_opponent": "heuristic_teacher",
+    "stage_b_vs_stage_a_winrate": 0.575,
+    "stage_b_vs_stage_a_delta": 0.04999999999999993,
+    "training_spec": {
+      "distill_games": 240,
+      "sparring_games": 320,
+      "distill_epochs": 8,
+      "ppo_updates": 50,
+      "num_envs": 1024,
+      "rollout_steps": 64,
+      "d_model": 256,
+      "n_layers": 4,
+      "nhead": 8,
+      "gpu": "Tesla T4"
+    },
+    "symmetric_pure_teacher_same_deck_wr": 0.575,
+    "symmetric_true_net_delta": -0.075
+  }
+}

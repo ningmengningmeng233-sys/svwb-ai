@@ -366,30 +366,53 @@ class HumanMouseDriver:
         if self._custom_sleep is not None:
             self._custom_sleep(dt)
             return not self.is_emergency_stopped()
-        # 分片 wait（Windows 下启用 1ms 时钟粒度保证 F12 急停稳定 <20ms）
-        winmm = None
-        if sys.platform == "win32":
-            try:
-                winmm = ctypes.windll.winmm
-                winmm.timeBeginPeriod(1)
-            except Exception:
-                winmm = None
         end_t = self._clock() + dt
-        try:
-            while True:
-                if self.is_emergency_stopped():
-                    return False
-                rem = end_t - self._clock()
-                if rem <= 0:
-                    return True
-                if self._estop_event.wait(min(0.004, rem)):
-                    return False
-        finally:
-            if winmm is not None:
+        if sys.platform == "win32":
+            # Windows 10/11 原生高精度 WaitableTimer（CREATE_WAITABLE_TIMER_HIGH_RESOLUTION=0x2），
+            # 不受 EcoQoS 15.6ms 节流影响且零 CPU 空转，保证 F12 急停稳定 <20ms。
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateWaitableTimerExW.argtypes = [wt.LPVOID, wt.LPCWSTR, wt.DWORD, wt.DWORD]
+            k32.CreateWaitableTimerExW.restype = wt.HANDLE
+            k32.SetWaitableTimer.argtypes = [
+                wt.HANDLE,
+                ctypes.POINTER(ctypes.c_longlong),
+                wt.LONG,
+                wt.LPVOID,
+                wt.LPVOID,
+                wt.BOOL,
+            ]
+            k32.SetWaitableTimer.restype = wt.BOOL
+            k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+            k32.WaitForSingleObject.restype = wt.DWORD
+            k32.CloseHandle.argtypes = [wt.HANDLE]
+            k32.CloseHandle.restype = wt.BOOL
+            h_timer = k32.CreateWaitableTimerExW(None, None, 0x00000002, 0x1F0003)
+            if h_timer:
                 try:
-                    winmm.timeEndPeriod(1)
-                except Exception:
-                    pass
+                    due = ctypes.c_longlong()
+                    while True:
+                        if self.is_emergency_stopped():
+                            return False
+                        rem = end_t - self._clock()
+                        if rem <= 0:
+                            return True
+                        chunk_s = min(0.002, rem)
+                        due.value = -max(1000, int(chunk_s * 10_000_000))
+                        if k32.SetWaitableTimer(h_timer, ctypes.byref(due), 0, None, None, False):
+                            k32.WaitForSingleObject(h_timer, 10)
+                        else:
+                            if self._estop_event.wait(chunk_s):
+                                return False
+                finally:
+                    k32.CloseHandle(h_timer)
+        while True:
+            if self.is_emergency_stopped():
+                return False
+            rem = end_t - self._clock()
+            if rem <= 0:
+                return True
+            if self._estop_event.wait(min(0.002, rem)):
+                return False
 
     def move_to(self, target: tuple[int, int]) -> MouseMoveResult:
         """按三次贝塞尔轨迹将鼠标移动至 target，检测 F12 急停与 >80px 真人抢鼠。"""

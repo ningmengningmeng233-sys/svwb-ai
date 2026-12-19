@@ -1,20 +1,37 @@
 {
   "deck_id": "dragon_ramp",
-  "passed": true,
+  "passed": false,
   "legality_errors": 0,
   "legality_games": 1000,
   "lethal_pass_rate": 1.0,
   "lethal_solved": 100,
   "lethal_total": 100,
-  "tactical_top1": 0.6,
-  "tactical_q_regret": 0.05361451642238535,
+  "tactical_top1": 0.5,
+  "tactical_q_regret": 0.06939387544989586,
   "tactical_total": 40,
-  "candidate_winrate": 0.98,
-  "baseline_winrate": 0.5,
-  "winrate_delta": 0.48,
-  "crn_games": 200,
-  "latency_ms_p95": 4.567538850017172,
+  "candidate_winrate": 0.25,
+  "baseline_winrate": 0.75,
+  "winrate_delta": -0.25,
+  "crn_games": 40,
+  "latency_ms_p95": 4.904556050860264,
   "details": {
-    "raw_policy_lethal_rate": 0.32
+    "raw_policy_lethal_rate": 0.41,
+    "eval_opponent": "heuristic_teacher",
+    "stage_b_vs_stage_a_winrate": 0.625,
+    "stage_b_vs_stage_a_delta": 0.275,
+    "training_spec": {
+      "distill_games": 240,
+      "sparring_games": 320,
+      "distill_epochs": 8,
+      "ppo_updates": 50,
+      "num_envs": 1024,
+      "rollout_steps": 64,
+      "d_model": 256,
+      "n_layers": 4,
+      "nhead": 8,
+      "gpu": "Tesla T4"
+    },
+    "symmetric_pure_teacher_same_deck_wr": 0.375,
+    "symmetric_true_net_delta": -0.125
   }
 }

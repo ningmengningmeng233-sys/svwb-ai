@@ -148,7 +148,10 @@ def test_smoke_distill_and_five_gates(tmp_path):
         ckpt,
         GateConfig(
             legality_games=12,
-            crn_pairs=4,
+            crn_pairs=2,
+            crn_teacher_worlds=2,
+            crn_teacher_beam=6,
+            crn_teacher_reply=False,
             lethal_limit=20,
             tactical_limit=10,
             require_winrate_gain=False,

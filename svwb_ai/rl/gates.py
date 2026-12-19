@@ -276,32 +276,36 @@ def _evaluate_vs_teacher_crn(
         games_spec.append((list(target_spec.cards), target_spec.class_id, list(opp.cards), opp.class_id, g_seed, 0))
         games_spec.append((list(opp.cards), opp.class_id, list(target_spec.cards), target_spec.class_id, g_seed, 1))
 
-    def _play_one(idx_spec: tuple[int, tuple[list[int], int, list[int], int, int, int]]) -> float:
-        idx, (d0, c0, d1, c1, g_seed, my_seat) = idx_spec
-        t_cand = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 11)
-        t_cand.set_net(srv, alpha=0.5, prior_k=6)
-        t_base = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 29)
-        g = swb_core.new_game(d0, c0, d1, c1, g_seed, 0)
-        for _ in range(320):
-            if g.terminated:
-                break
-            act = t_cand.act(g) if g.decision_player == my_seat else t_base.act(g)
-            g.step(act)
-        if not g.terminated:
+    def _play_arm(use_net: bool) -> list[float]:
+        def _play_one(idx_spec: tuple[int, tuple[list[int], int, list[int], int, int, int]]) -> float:
+            _idx, (d0, c0, d1, c1, g_seed, my_seat) = idx_spec
+            t_cand = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 11)
+            if use_net:
+                t_cand.set_net(srv, alpha=0.5, prior_k=6)
+            t_base = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 29)
+            g = swb_core.new_game(d0, c0, d1, c1, g_seed, 0)
+            for _ in range(320):
+                if g.terminated:
+                    break
+                act = t_cand.act(g) if g.decision_player == my_seat else t_base.act(g)
+                g.step(act)
+            if not g.terminated:
+                return 0.5
+            if g.winner == my_seat:
+                return 1.0
+            if g.winner in (0, 1):
+                return 0.0
             return 0.5
-        if g.winner == my_seat:
-            return 1.0
-        if g.winner in (0, 1):
-            return 0.0
-        return 0.5
 
-    workers = max(1, min(int(threads), len(games_spec)))
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        scores = list(ex.map(_play_one, enumerate(games_spec)))
+        workers = max(1, min(int(threads), len(games_spec)))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            return list(ex.map(_play_one, enumerate(games_spec)))
 
-    cand_wr = float(sum(scores) / max(1, len(scores)))
-    base_wr = float(1.0 - cand_wr)
-    return cand_wr, base_wr, cand_wr - 0.5, len(games_spec)
+    cand_scores = _play_arm(use_net=True)
+    base_scores = _play_arm(use_net=False)
+    cand_wr = float(sum(cand_scores) / max(1, len(cand_scores)))
+    base_wr = float(sum(base_scores) / max(1, len(base_scores)))
+    return cand_wr, base_wr, cand_wr - base_wr, len(games_spec)
 
 
 def _evaluate_crn_gate(

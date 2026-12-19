@@ -42,7 +42,9 @@ def test_gate_crn_uses_real_heuristic_teacher_not_random(tmp_path: Path):
     )
     assert rep.details["eval_opponent"] == "heuristic_teacher"
     assert rep.crn_games == 2
-    assert abs((rep.candidate_winrate + rep.baseline_winrate) - 1.0) < 1e-6
+    assert 0.0 <= rep.candidate_winrate <= 1.0
+    assert 0.0 <= rep.baseline_winrate <= 1.0
+    assert abs((rep.candidate_winrate - rep.baseline_winrate) - rep.winrate_delta) < 1e-6
 
 
 def test_router_same_turn_plan_cache_accelerates_followup_step():

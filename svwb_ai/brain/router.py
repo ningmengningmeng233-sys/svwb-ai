@@ -15,7 +15,7 @@ import numpy as np
 from svwb_ai import swb_core
 from svwb_ai.brain.profiler import OpponentProfiler
 from svwb_ai.cards.master_sync import CardNormalizer
-from svwb_ai.decks.registry import DeckRegistry
+from svwb_ai.decks.registry import DeckRegistry, _cosine_multiset
 from svwb_ai.rl import ensure_bundle_loaded
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,12 +76,18 @@ class _OnnxInferenceAdapter:
         import onnxruntime as ort
 
         avail = ort.get_available_providers()
+        self._using_cuda = "CUDAExecutionProvider" in avail
         providers = (
             ["CUDAExecutionProvider", "CPUExecutionProvider"]
-            if "CUDAExecutionProvider" in avail
+            if self._using_cuda
             else ["CPUExecutionProvider"]
         )
-        self._sess = ort.InferenceSession(str(onnx_path), providers=providers)
+        so = ort.SessionOptions()
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        if not self._using_cuda:
+            so.intra_op_num_threads = 4
+            so.inter_op_num_threads = 1
+        self._sess = ort.InferenceSession(str(onnx_path), sess_options=so, providers=providers)
         self._active_buffers: list[tuple[np.ndarray, np.ndarray, np.ndarray, Any]] = []
 
     def predict_batch(
@@ -333,6 +339,8 @@ class BrainRouter:
         self._teacher_cache: dict[tuple[str, int, int, bool], swb_core.Teacher] = {}
         self._configured_beliefs: set[tuple[str, int, int, bool, int]] = set()
         self._plan_cache: dict[tuple[str, bytes], tuple[float, bool, list[TurnStepAdvice]]] = {}
+        self._model_file_cache: dict[str, Path | None] = {}
+        self._blend_cache: dict[str, tuple[float, int]] = {}
 
         # 专用 1 线程急速斩杀探针，避免冷启动线程池抖动并把斩杀响应压在几毫秒内
         self._lethal_probe = swb_core.Teacher(
@@ -359,6 +367,8 @@ class BrainRouter:
             self._teacher_cache.pop(k, None)
 
     def _find_model_file(self, model_id: str) -> Path | None:
+        if model_id in self._model_file_cache:
+            return self._model_file_cache[model_id]
         if not self._models_dir.is_dir():
             return None
         sub = self._models_dir / model_id
@@ -371,43 +381,83 @@ class BrainRouter:
             self._models_dir / f"{model_id}.onnx",
             self._models_dir / f"{model_id}.pt",
         ]
+        found: Path | None = None
         for cand in candidates:
             if cand.is_file():
-                return cand
-        return None
+                found = cand
+                break
+        self._model_file_cache[model_id] = found
+        return found
 
     def available_models(self) -> list[str]:
-        """列出当前已加载或磁盘上存在的模型 ID。"""
+        """列出当前已加载或磁盘上存在的模型 ID（覆盖王牌卡组与已训练的主流构筑）。"""
         found = set(self._engines.keys())
         if self._models_dir.is_dir():
             for ace_id in self._reg.ace_decks():
                 if self._find_model_file(ace_id) is not None:
                     found.add(ace_id)
+            for spec in self._reg.meta_archetypes():
+                if self._find_model_file(spec.id) is not None:
+                    found.add(spec.id)
         return sorted(found)
+
+    def _match_trained_model_id(
+        self,
+        my_class: int,
+        my_deck_cards: list[int],
+    ) -> str | None:
+        """在王牌卡组与已有权重的主流构筑中寻找同职业余弦相似度最高的专精模型。"""
+        cls_id = int(my_class)
+        norm_cards = [
+            self._norm.to_base_id(int(c), fallback_class_id=cls_id)[0]
+            for c in my_deck_cards
+        ]
+        best_id, best_sim = self._reg.match_ace_archetype(
+            cls_id,
+            norm_cards,
+            threshold=self._ace_threshold,
+        )
+        # 优先保留命中且本地有权重/已注册的 Ace；同时扫描已训练的 Meta 构筑（如剑宗增幅）
+        best_has_model = best_id is not None and (
+            best_id in self._net_servers
+            or best_id in self._engines
+            or self._find_model_file(best_id) is not None
+        )
+        if not best_has_model:
+            best_id = None
+            best_sim = 0.0
+
+        for spec in self._reg.meta_archetypes():
+            if spec.class_id != cls_id:
+                continue
+            has_model = (
+                spec.id in self._net_servers
+                or spec.id in self._engines
+                or self._find_model_file(spec.id) is not None
+            )
+            if not has_model:
+                continue
+            sim = _cosine_multiset(norm_cards, spec.cards)
+            if sim >= self._ace_threshold and sim > best_sim:
+                best_sim = sim
+                best_id = spec.id
+        return best_id
 
     def _resolve_model(
         self,
         my_class: int,
         my_deck_cards: list[int],
     ) -> tuple[str, swb_core.NetServer | None]:
-        norm_cards = [
-            self._norm.to_base_id(int(c), fallback_class_id=my_class)[0]
-            for c in my_deck_cards
-        ]
-        ace_id, _sim = self._reg.match_ace_archetype(
-            my_class,
-            norm_cards,
-            threshold=self._ace_threshold,
-        )
-        if ace_id is None:
+        model_id = self._match_trained_model_id(my_class, my_deck_cards)
+        if model_id is None:
             return "heuristic_teacher_fallback", None
 
-        if ace_id in self._net_servers:
-            return ace_id, self._net_servers[ace_id]
+        if model_id in self._net_servers:
+            return model_id, self._net_servers[model_id]
 
-        engine = self._engines.get(ace_id)
+        engine = self._engines.get(model_id)
         if engine is None:
-            model_path = self._find_model_file(ace_id)
+            model_path = self._find_model_file(model_id)
             if model_path is None:
                 return "heuristic_teacher_fallback", None
             try:
@@ -418,17 +468,17 @@ class BrainRouter:
                     from svwb_ai.rl.model import LocalInferenceEngine
 
                     engine = LocalInferenceEngine.load(model_path, device="cpu")
-                self._engines[ace_id] = engine
+                self._engines[model_id] = engine
             except Exception as exc:
-                _LOGGER.warning("加载专精模型 %s (%s) 失败，自动平滑降级为启发式搜索：%s", ace_id, model_path, exc)
+                _LOGGER.warning("加载专精模型 %s (%s) 失败，自动平滑降级为启发式搜索：%s", model_id, model_path, exc)
                 return "heuristic_teacher_fallback", None
 
         try:
             srv = engine.bind_net_server(max_batch=512, min_rows=4, max_wait_us=300)
-            self._net_servers[ace_id] = srv
-            return ace_id, srv
+            self._net_servers[model_id] = srv
+            return model_id, srv
         except Exception as exc:
-            _LOGGER.warning("绑定模型 %s NetServer 失败，自动平滑降级：%s", ace_id, exc)
+            _LOGGER.warning("绑定模型 %s NetServer 失败，自动平滑降级：%s", model_id, exc)
             return "heuristic_teacher_fallback", None
 
     def _select_budget(
@@ -436,20 +486,49 @@ class BrainRouter:
         time_budget_ms: int,
         legal_count: int,
         has_net: bool,
+        *,
+        is_mulligan: bool = False,
     ) -> tuple[int, int, bool]:
-        """根据剩余预算与分支复杂度，在 worlds(6..12) 与 beam(12..24) 间自适应缩放。"""
+        """根据剩余预算、开局换牌与分支复杂度自适应缩放，确保 256x4 模型在 CPU 下仍严控在 1.5s 内。"""
         budget = max(200, int(time_budget_ms))
+        if is_mulligan:
+            if has_net:
+                return (2, 6, False) if budget <= 700 else (3, 8, False)
+            return (4, 8, False) if budget <= 700 else (6, 10, False)
+        if has_net:
+            if budget <= 650:
+                return 3, 8, False
+            if budget <= 1150:
+                return 4, 10, True
+            if budget <= 1450:
+                return (4, 10, True) if legal_count >= 10 else (5, 10, True)
+            return 6, 12, True
         if budget <= 500:
             return 6, 12, False
         if budget <= 950:
             return 6, 12, True
         if budget <= 1350:
-            if has_net or legal_count >= 12:
+            if legal_count >= 12:
                 return 6, 12, True
             return 8, 16, True
-        if has_net or legal_count >= 16:
+        if legal_count >= 16:
             return 8, 14, True
         return 10, 20, True
+
+    def _model_net_blend(self, routed_model: str) -> tuple[float, int]:
+        """按 eval_report.json 实测门禁状态自适应校准神经网络融合权重，防过自信估值拖累搜索。"""
+        if routed_model in self._blend_cache:
+            return self._blend_cache[routed_model]
+        res = (0.35, 6)
+        rep_path = self._models_dir / routed_model / "eval_report.json"
+        if rep_path.is_file():
+            try:
+                raw = json.loads(rep_path.read_text(encoding="utf-8"))
+                res = (0.50, 8) if raw.get("passed") is True else (0.20, 6)
+            except Exception:
+                pass
+        self._blend_cache[routed_model] = res
+        return res
 
     def _get_teacher(
         self,
@@ -463,30 +542,32 @@ class BrainRouter:
         key = (routed_model, worlds, beam, reply)
         teacher = self._teacher_cache.get(key)
         if teacher is None:
+            has_net = net_server is not None
             teacher = swb_core.Teacher(
                 worlds=worlds,
                 beam=beam,
                 per_root=2,
                 max_depth=36,
-                node_cap=14_000,
+                node_cap=10_000 if has_net else 14_000,
                 reply=reply,
-                reply_beam=6,
-                reply_depth=24,
-                reply_node_cap=3_000,
-                reply_firsts=5,
-                reply_per_first=2,
-                reply_cap=10,
+                reply_beam=4 if has_net else 6,
+                reply_depth=20 if has_net else 24,
+                reply_node_cap=2_000 if has_net else 3_000,
+                reply_firsts=3 if has_net else 5,
+                reply_per_first=1 if has_net else 2,
+                reply_cap=5 if has_net else 10,
                 lethal_budget=3_000,
                 threads=self._threads,
                 seed=self._seed,
                 mulligan_keep_cost=-1,
             )
             if net_server is not None:
+                alpha, prior_k = self._model_net_blend(routed_model)
                 teacher.set_net(
                     net_server,
-                    alpha=0.75,
-                    prior_k=8,
-                    leaf_top=2,
+                    alpha=alpha,
+                    prior_k=prior_k,
+                    leaf_top=1,
                     reply_leaf_top=1,
                 )
             self._teacher_cache[key] = teacher
@@ -548,17 +629,8 @@ class BrainRouter:
 
     def _peek_routed_model(self, my_class: int, my_deck_cards: list[int]) -> str:
         """零 IO 预判路由模型名，避免必杀快路径触发冷加载 ONNX 拖慢 <=50ms 延迟。"""
-        ace_id, _ = self._reg.match_ace_archetype(
-            my_class, my_deck_cards, threshold=self._ace_threshold
-        )
-        if not ace_id:
-            return "heuristic_teacher_fallback"
-        if ace_id in self._net_servers or ace_id in self._engines:
-            return ace_id
-        pack = self._models_dir / ace_id
-        if (pack / "model.onnx").is_file() or (pack / "model.pt").is_file():
-            return ace_id
-        return "heuristic_teacher_fallback"
+        model_id = self._match_trained_model_id(my_class, my_deck_cards)
+        return model_id if model_id is not None else "heuristic_teacher_fallback"
 
     def decide(
         self,
@@ -695,12 +767,18 @@ class BrainRouter:
 
         routed_model, net_server = self._resolve_model(my_class, my_deck_cards)
 
-        # 2. 弹性双回合混合搜索路径（根据时间预算自适应缩放 worlds & beam）
+        # 2. 弹性双回合混合搜索路径（根据时间预算与换牌阶段自适应缩放 worlds & beam）
+        is_mulligan = (
+            len(legal) == 16
+            and min(legal) == CHOICE_OFFSET
+            and max(legal) == GRAVEYARD_PREV_PAGE - 1
+        )
         remaining_budget = max(200, int(time_budget_ms) - int((time.perf_counter() - t0) * 1000.0))
         worlds, beam, use_reply = self._select_budget(
             remaining_budget,
             legal_count=len(legal),
             has_net=(net_server is not None),
+            is_mulligan=is_mulligan,
         )
         teacher = self._get_teacher(
             routed_model=routed_model,

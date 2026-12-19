@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 import random
+import time
 
 import numpy as np
 import torch
@@ -126,7 +127,17 @@ def _train_distill_model(
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
-    use_bf16 = bool(cfg.amp and dev.type == "cuda" and torch.cuda.is_bf16_supported())
+    use_bf16 = bool(
+        cfg.amp
+        and dev.type == "cuda"
+        and torch.cuda.get_device_capability(dev)[0] >= 8
+        and torch.cuda.is_bf16_supported()
+    )
+    use_fp16 = bool(cfg.amp and dev.type == "cuda" and not use_bf16)
+    amp_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if use_fp16 else None)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+    amp_label = "bf16" if use_bf16 else ("fp16" if use_fp16 else "fp32")
+    t0 = time.perf_counter()
     net = EntityActionNet(
         vocab_size=cfg.vocab_size,
         d_model=cfg.d_model,
@@ -148,7 +159,11 @@ def _train_distill_model(
             b_q = b_q.to(dev)
             b_val = b_val.to(dev)
 
-            amp_ctx = torch.amp.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
+            amp_ctx = (
+                torch.amp.autocast("cuda", dtype=amp_dtype)
+                if amp_dtype is not None
+                else nullcontext()
+            )
             with amp_ctx:
                 out = net(b_obs, action_mask=b_mask, oracle_obs=b_oracle)
                 logits = out["logits"].float()
@@ -163,10 +178,22 @@ def _train_distill_model(
                 loss = loss_pi + cfg.value_weight * loss_v + cfg.oracle_weight * loss_o
 
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-            opt.step()
+            if use_fp16:
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+                opt.step()
 
+    print(
+        f"[Distill {tag}] samples={n_samples} epochs={cfg.epochs} amp={amp_label} "
+        f"elapsed={time.perf_counter() - t0:.1f}s",
+        flush=True,
+    )
     net.save_checkpoint(save_path, extra={"tag": tag, "samples": n_samples, "games": cfg.games})
     return save_path
 

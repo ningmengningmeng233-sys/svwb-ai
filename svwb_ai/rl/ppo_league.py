@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 import random
+import time
 
 import numpy as np
 import torch
@@ -143,7 +144,17 @@ def run_stage_b_ppo_league(
     if dev.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
-    use_bf16 = bool(cfg.amp and dev.type == "cuda" and torch.cuda.is_bf16_supported())
+    use_bf16 = bool(
+        cfg.amp
+        and dev.type == "cuda"
+        and torch.cuda.get_device_capability(dev)[0] >= 8
+        and torch.cuda.is_bf16_supported()
+    )
+    use_fp16 = bool(cfg.amp and dev.type == "cuda" and not use_bf16)
+    amp_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if use_fp16 else None)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+    amp_label = "bf16" if use_bf16 else ("fp16" if use_fp16 else "fp32")
+    t_ppo_start = time.perf_counter()
 
     learner = EntityActionNet.from_checkpoint(init_ckpt, device=dev)
     anchor_net = EntityActionNet.from_checkpoint(init_ckpt, device=dev)
@@ -216,17 +227,22 @@ def run_stage_b_ppo_league(
             prev_dp = dp_buf.copy()
             is_learner = prev_dp == learner_seats
 
-            with torch.no_grad():
+            rollout_amp = (
+                torch.amp.autocast("cuda", dtype=amp_dtype)
+                if amp_dtype is not None
+                else nullcontext()
+            )
+            with torch.no_grad(), rollout_amp:
                 if np.any(is_learner):
                     l_idx = np.flatnonzero(is_learner)
                     l_obs_t = torch.from_numpy(obs_2d[l_idx]).to(dev)
                     l_ora_t = torch.from_numpy(oracle_2d[l_idx]).to(dev)
                     l_mask_t = torch.from_numpy(mask_2d[l_idx]).to(dev)
                     l_out = learner(l_obs_t, action_mask=l_mask_t, oracle_obs=l_ora_t)
-                    dist = Categorical(logits=l_out["logits"])
+                    dist = Categorical(logits=l_out["logits"].float())
                     l_act = dist.sample()
                     l_logp = dist.log_prob(l_act)
-                    l_val = l_out["oracle_value"]
+                    l_val = l_out["oracle_value"].float()
 
                     l_act_np = l_act.cpu().numpy()
                     l_logp_np = l_logp.cpu().numpy()
@@ -252,7 +268,7 @@ def run_stage_b_ppo_league(
                     o_obs_t = torch.from_numpy(obs_2d[o_idx]).to(dev)
                     o_mask_t = torch.from_numpy(mask_2d[o_idx]).to(dev)
                     o_out = sparring_net(o_obs_t, action_mask=o_mask_t, oracle_obs=None)
-                    o_dist = Categorical(logits=o_out["logits"])
+                    o_dist = Categorical(logits=o_out["logits"].float())
                     act_buf[o_idx] = o_dist.sample().cpu().numpy()
 
             batch_env.step_rl_into(act_buf, obs_buf, oracle_buf, mask_buf, rew_buf, done_buf, dp_buf, anti_loop=True)
@@ -275,13 +291,18 @@ def run_stage_b_ppo_league(
         bootstrap_vals = np.zeros(n_envs, dtype=np.float32)
         pending_envs = [ei for ei in range(n_envs) if env_obs[ei] and not env_done[ei][-1]]
         if pending_envs:
-            with torch.no_grad():
+            boot_amp = (
+                torch.amp.autocast("cuda", dtype=amp_dtype)
+                if amp_dtype is not None
+                else nullcontext()
+            )
+            with torch.no_grad(), boot_amp:
                 p_idx = np.asarray(pending_envs, dtype=np.int64)
                 p_obs_t = torch.from_numpy(obs_buf.reshape(n_envs, OBS_V3_BYTES)[p_idx]).to(dev)
                 p_ora_t = torch.from_numpy(oracle_buf.reshape(n_envs, ORACLE_OBS_BYTES)[p_idx]).to(dev)
                 p_mask_t = torch.from_numpy(mask_buf.reshape(n_envs, ACTION_DIM)[p_idx].astype(np.bool_)).to(dev)
                 p_out = learner(p_obs_t, action_mask=p_mask_t, oracle_obs=p_ora_t)
-                p_v = p_out["oracle_value"].detach().cpu().numpy()
+                p_v = p_out["oracle_value"].float().detach().cpu().numpy()
                 for k, ei in enumerate(pending_envs):
                     bootstrap_vals[ei] = float(p_v[k])
 
@@ -341,7 +362,11 @@ def run_stage_b_ppo_league(
                 mb_adv = t_adv[mb].to(dev)
                 mb_ret = t_ret[mb].to(dev)
 
-                amp_ctx = torch.amp.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
+                amp_ctx = (
+                    torch.amp.autocast("cuda", dtype=amp_dtype)
+                    if amp_dtype is not None
+                    else nullcontext()
+                )
                 with amp_ctx:
                     out = learner(mb_obs, action_mask=mb_mask, oracle_obs=mb_ora)
                     logits = out["logits"].float()
@@ -370,9 +395,26 @@ def run_stage_b_ppo_league(
                     loss = policy_loss + cfg.vf_coef * v_loss - cfg.ent_coef * entropy + cfg.kl_coef * kl_loss
 
                 optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(learner.parameters(), 1.0)
-                optimizer.step()
+                if use_fp16:
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(learner.parameters(), 1.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(learner.parameters(), 1.0)
+                    optimizer.step()
+
+        total_u = max(1, int(cfg.total_updates))
+        if upd == 0 or (upd + 1) % 5 == 0 or (upd + 1) == total_u:
+            elapsed_s = time.perf_counter() - t_ppo_start
+            mean_wr = float(pfsp.win_rates.mean()) if pfsp.win_rates.size else 0.5
+            print(
+                f"[PPO {deck_id}] upd {upd + 1}/{total_u} samples={n_samples} "
+                f"pfsp_wr={mean_wr:.3f} amp={amp_label} elapsed={elapsed_s:.1f}s",
+                flush=True,
+            )
 
         # 定期更新联赛对手快照与 Hard PFSP 热重配部分槽位
         if (upd + 1) % 10 == 0 and len(snapshots) < 6:
