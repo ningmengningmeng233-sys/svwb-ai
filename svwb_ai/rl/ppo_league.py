@@ -106,14 +106,20 @@ def _compute_gae(
     dones: np.ndarray,
     gamma: float,
     gae_lambda: float,
+    bootstrap_value: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """按序列计算 GAE 优势与回报（已收集到的 learner 轨迹）。"""
+    """按单环境序列独立计算 GAE 优势与回报（杜绝跨环境状态引导）。"""
     n = len(rewards)
     adv = np.zeros(n, dtype=np.float32)
     last_gae = 0.0
     for t in reversed(range(n)):
         non_terminal = 0.0 if dones[t] else 1.0
-        next_val = float(values[t + 1]) if (t + 1 < n and not dones[t]) else 0.0
+        if dones[t]:
+            next_val = 0.0
+        elif t + 1 < n:
+            next_val = float(values[t + 1])
+        else:
+            next_val = float(bootstrap_value)
         delta = float(rewards[t]) + gamma * next_val * non_terminal - float(values[t])
         last_gae = delta + gamma * gae_lambda * non_terminal * last_gae
         adv[t] = last_gae
@@ -149,6 +155,8 @@ def run_stage_b_ppo_league(
     sparring_net.eval()
     for p in sparring_net.parameters():
         p.requires_grad_(False)
+    sparring_base_state = {k: v.detach().cpu().clone() for k, v in sparring_net.state_dict().items()}
+    using_base_sparring = True
 
     optimizer = torch.optim.AdamW(learner.parameters(), lr=cfg.lr, weight_decay=1e-4)
 
@@ -188,15 +196,15 @@ def run_stage_b_ppo_league(
 
     for upd in range(max(1, int(cfg.total_updates))):
         learner.eval()
-        # 收集轨迹（仅对 learner_seat 收集 PPO 更新数据；对手槽位全部由 GPU sparring/snapshot 驱动）
-        traj_obs: list[np.ndarray] = []
-        traj_oracle: list[np.ndarray] = []
-        traj_mask: list[np.ndarray] = []
-        traj_act: list[int] = []
-        traj_logp: list[float] = []
-        traj_val: list[float] = []
-        traj_rew: list[float] = []
-        traj_done: list[bool] = []
+        # 按环境独立缓存轨迹（仅收集 learner_seat 数据；对手槽位全部由 GPU sparring/snapshot 驱动）
+        env_obs: list[list[np.ndarray]] = [[] for _ in range(n_envs)]
+        env_ora: list[list[np.ndarray]] = [[] for _ in range(n_envs)]
+        env_mask: list[list[np.ndarray]] = [[] for _ in range(n_envs)]
+        env_act: list[list[int]] = [[] for _ in range(n_envs)]
+        env_logp: list[list[float]] = [[] for _ in range(n_envs)]
+        env_val: list[list[float]] = [[] for _ in range(n_envs)]
+        env_rew: list[list[float]] = [[] for _ in range(n_envs)]
+        env_done: list[list[bool]] = [[] for _ in range(n_envs)]
         last_idx_per_env = [-1] * n_envs
 
         for _step in range(max(1, int(cfg.rollout_steps))):
@@ -226,16 +234,17 @@ def run_stage_b_ppo_league(
                     act_buf[l_idx] = l_act_np
 
                     for k, ei in enumerate(l_idx):
-                        tid = len(traj_obs)
-                        traj_obs.append(obs_2d[ei].copy())
-                        traj_oracle.append(oracle_2d[ei].copy())
-                        traj_mask.append(mask_2d[ei].copy())
-                        traj_act.append(int(l_act_np[k]))
-                        traj_logp.append(float(l_logp_np[k]))
-                        traj_val.append(float(l_val_np[k]))
-                        traj_rew.append(0.0)
-                        traj_done.append(False)
-                        last_idx_per_env[int(ei)] = tid
+                        ei_i = int(ei)
+                        tid = len(env_obs[ei_i])
+                        env_obs[ei_i].append(obs_2d[ei_i].copy())
+                        env_ora[ei_i].append(oracle_2d[ei_i].copy())
+                        env_mask[ei_i].append(mask_2d[ei_i].copy())
+                        env_act[ei_i].append(int(l_act_np[k]))
+                        env_logp[ei_i].append(float(l_logp_np[k]))
+                        env_val[ei_i].append(float(l_val_np[k]))
+                        env_rew[ei_i].append(0.0)
+                        env_done[ei_i].append(False)
+                        last_idx_per_env[ei_i] = tid
 
                 opp_mask_arr = ~is_learner
                 if np.any(opp_mask_arr):
@@ -256,33 +265,66 @@ def run_stage_b_ppo_league(
                 r_learner = float(seat0_r[ei_i] if learner_seats[ei_i] == 0 else seat1_r[ei_i])
                 prev_tid = last_idx_per_env[ei_i]
                 if prev_tid >= 0:
-                    traj_rew[prev_tid] += r_learner
-                    traj_done[prev_tid] = True
+                    env_rew[ei_i][prev_tid] += r_learner
+                    env_done[ei_i][prev_tid] = True
                 last_idx_per_env[ei_i] = -1
                 if r_learner != 0.0:
                     pfsp.update(int(opp_indices[ei_i]), 1.0 if r_learner > 0.0 else 0.0)
 
-        if len(traj_obs) < 2:
+        # 对尚未完局的环境计算 rollout 末态 Oracle Critic bootstrap 值，再按单环境独立计算 GAE
+        bootstrap_vals = np.zeros(n_envs, dtype=np.float32)
+        pending_envs = [ei for ei in range(n_envs) if env_obs[ei] and not env_done[ei][-1]]
+        if pending_envs:
+            with torch.no_grad():
+                p_idx = np.asarray(pending_envs, dtype=np.int64)
+                p_obs_t = torch.from_numpy(obs_buf.reshape(n_envs, OBS_V3_BYTES)[p_idx]).to(dev)
+                p_ora_t = torch.from_numpy(oracle_buf.reshape(n_envs, ORACLE_OBS_BYTES)[p_idx]).to(dev)
+                p_mask_t = torch.from_numpy(mask_buf.reshape(n_envs, ACTION_DIM)[p_idx].astype(np.bool_)).to(dev)
+                p_out = learner(p_obs_t, action_mask=p_mask_t, oracle_obs=p_ora_t)
+                p_v = p_out["oracle_value"].detach().cpu().numpy()
+                for k, ei in enumerate(pending_envs):
+                    bootstrap_vals[ei] = float(p_v[k])
+
+        flat_obs: list[np.ndarray] = []
+        flat_ora: list[np.ndarray] = []
+        flat_mask: list[np.ndarray] = []
+        flat_act: list[int] = []
+        flat_logp: list[float] = []
+        flat_adv: list[np.ndarray] = []
+        flat_ret: list[np.ndarray] = []
+
+        for ei in range(n_envs):
+            if not env_obs[ei]:
+                continue
+            adv_ei, ret_ei = _compute_gae(
+                np.asarray(env_rew[ei], dtype=np.float32),
+                np.asarray(env_val[ei], dtype=np.float32),
+                np.asarray(env_done[ei], dtype=np.bool_),
+                cfg.gamma,
+                cfg.gae_lambda,
+                bootstrap_value=float(bootstrap_vals[ei]),
+            )
+            flat_obs.extend(env_obs[ei])
+            flat_ora.extend(env_ora[ei])
+            flat_mask.extend(env_mask[ei])
+            flat_act.extend(env_act[ei])
+            flat_logp.extend(env_logp[ei])
+            flat_adv.append(adv_ei)
+            flat_ret.append(ret_ei)
+
+        if len(flat_obs) < 2:
             continue
 
-        # 按环境分轨并不连续，但单局终局标志 done 已准确标出，使用按轨迹顺序 GAE 近似并屏蔽跨局引导
-        t_obs = torch.from_numpy(np.stack(traj_obs, axis=0))
-        t_ora = torch.from_numpy(np.stack(traj_oracle, axis=0))
-        t_mask = torch.from_numpy(np.stack(traj_mask, axis=0))
-        t_act = torch.tensor(traj_act, dtype=torch.long)
-        t_old_logp = torch.tensor(traj_logp, dtype=torch.float32)
+        t_obs = torch.from_numpy(np.stack(flat_obs, axis=0))
+        t_ora = torch.from_numpy(np.stack(flat_ora, axis=0))
+        t_mask = torch.from_numpy(np.stack(flat_mask, axis=0))
+        t_act = torch.tensor(flat_act, dtype=torch.long)
+        t_old_logp = torch.tensor(flat_logp, dtype=torch.float32)
 
-        adv_np, ret_np = _compute_gae(
-            np.asarray(traj_rew, dtype=np.float32),
-            np.asarray(traj_val, dtype=np.float32),
-            np.asarray(traj_done, dtype=np.bool_),
-            cfg.gamma,
-            cfg.gae_lambda,
-        )
-        t_adv = torch.from_numpy(adv_np)
+        t_adv = torch.from_numpy(np.concatenate(flat_adv, axis=0))
         if t_adv.numel() > 1:
             t_adv = (t_adv - t_adv.mean()) / torch.clamp(t_adv.std(), min=1e-6)
-        t_ret = torch.from_numpy(ret_np)
+        t_ret = torch.from_numpy(np.concatenate(flat_ret, axis=0))
 
         n_samples = t_obs.shape[0]
         mb_size = max(1, min(int(cfg.minibatch_size), n_samples))
@@ -339,8 +381,13 @@ def run_stage_b_ppo_league(
             snap = py_rng.choice(snapshots)
             sparring_net.load_state_dict(snap)
             sparring_net.to(dev)
+            using_base_sparring = False
         else:
-            # 周期性切回 25+ 卡组通用陪练网并按 PFSP 刷新部分陪练卡组
+            if not using_base_sparring:
+                sparring_net.load_state_dict(sparring_base_state)
+                sparring_net.to(dev)
+                using_base_sparring = True
+            # 按 PFSP 采样并热重配部分陪练槽位，同时对重配槽位执行 reset_rl_into 初始化观测缓冲
             n_refresh = max(1, n_envs // 8)
             refresh_idx = rng.choice(n_envs, size=n_refresh, replace=False)
             new_opps = pfsp.sample_indices(n_refresh, rng)
@@ -356,7 +403,17 @@ def run_stage_b_ppo_league(
                 new_seeds.append(int(cfg.seed) + (upd + 1) * 10000 + int(ei))
             batch_env.reconfigure_slots([int(x) for x in refresh_idx], new_pairs, new_seeds)
             for ei in refresh_idx:
-                last_idx_per_env[int(ei)] = -1
+                ei_i = int(ei)
+                batch_env.reset_rl_into(
+                    obs_buf[ei_i * OBS_V3_BYTES : (ei_i + 1) * OBS_V3_BYTES],
+                    oracle_buf[ei_i * ORACLE_OBS_BYTES : (ei_i + 1) * ORACLE_OBS_BYTES],
+                    mask_buf[ei_i * ACTION_DIM : (ei_i + 1) * ACTION_DIM],
+                    dp_buf[ei_i : ei_i + 1],
+                    start=ei_i,
+                    end=ei_i + 1,
+                    anti_loop=True,
+                )
+                last_idx_per_env[ei_i] = -1
 
     learner.save_checkpoint(
         best_ckpt_path,

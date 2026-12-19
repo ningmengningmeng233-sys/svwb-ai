@@ -13,7 +13,7 @@ from svwb_ai.decks import DeckRegistry
 from svwb_ai.rl.distill import DistillConfig, run_stage_a_distillation
 from svwb_ai.rl.gates import GateConfig, evaluate_five_gates
 from svwb_ai.rl.model import EntityActionNet, LocalInferenceEngine
-from svwb_ai.rl.ppo_league import PPOConfig, attribute_step_rewards, run_stage_b_ppo_league
+from svwb_ai.rl.ppo_league import PPOConfig, _compute_gae, attribute_step_rewards, run_stage_b_ppo_league
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_PATH = str(REPO_ROOT / "vendor" / "swb-core" / "data" / "bundle.json")
@@ -90,6 +90,19 @@ def test_ppo_autoreset_terminal_reward_attribution():
     assert seat0_r[2] == 0.0 and seat1_r[2] == 0.0
 
 
+def test_ppo_per_env_gae_bootstrap_and_terminal_isolation():
+    # 环境自身未完局末尾应使用 bootstrap_value；已完局步不应向后续新局或跨环境泄漏价值
+    rewards = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    values = np.array([0.1, 0.2, 0.3], dtype=np.float32)
+    dones = np.array([False, True, False], dtype=np.bool_)
+    adv, ret = _compute_gae(rewards, values, dones, gamma=0.99, gae_lambda=0.95, bootstrap_value=0.4)
+    # t=1 为终局：next_val=0 -> delta[1] = 1.0 - 0.2 = 0.8（不受 t=2 新局 0.3 影响）
+    assert np.isclose(adv[1], 0.8, atol=1e-5)
+    # t=2 为未完局末尾：next_val=0.4 -> delta[2] = 0.0 + 0.99*0.4 - 0.3 = 0.096
+    assert np.isclose(adv[2], 0.096, atol=1e-5)
+    assert np.all(ret >= -0.5) and np.all(ret <= 0.5)
+
+
 def test_smoke_distill_and_five_gates(tmp_path):
     ckpt, spar = run_stage_a_distillation(
         "sword_midrange",
@@ -118,7 +131,7 @@ def test_smoke_distill_and_five_gates(tmp_path):
         cfg=PPOConfig(
             num_envs=8,
             rollout_steps=16,
-            total_updates=1,
+            total_updates=2,
             minibatch_size=32,
             ppo_epochs=1,
             threads=2,
