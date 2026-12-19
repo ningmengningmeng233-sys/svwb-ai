@@ -186,11 +186,11 @@ class DeckRegistry:
     def posterior_candidates(
         self,
         class_id: int | None = None,
-    ) -> list[tuple[list[int], float, list[int], list[int]]]:
-        """导出可供 swb_core.PyArchPosterior 使用的 `(cards, log_prior, key_cards, [])` 列表。"""
-        out: list[tuple[list[int], float, list[int], list[int]]] = []
+    ) -> list[tuple[list[int], float, list[int], list[float]]]:
+        """导出可供 swb_core.PyArchPosterior 使用的 `(cards, log_prior, filler_ids, filler_weights)` 列表。"""
+        out: list[tuple[list[int], float, list[int], list[float]]] = []
         for spec in self._metas:
             if class_id is not None and spec.class_id != int(class_id):
                 continue
-            out.append((list(spec.cards), float(spec.log_prior), list(spec.key_cards), []))
+            out.append((list(spec.cards), float(spec.log_prior), [], []))
         return out

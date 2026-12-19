@@ -24,6 +24,10 @@ _HASH_EXTRACT_RE = re.compile(
 )
 _LANG_SEG = {"chs": "chs", "en": "en", "ja": "ja", "cht": "cht"}
 
+_MAX_DECOMPRESSED_BYTES = 65536
+_MAX_SINGLE_CARD_QTY = 40
+_MAX_TOTAL_DECK_CARDS = 80
+
 
 def _canonical_sort(cards: list[int], norm: CardNormalizer) -> list[int]:
     """按官方「费用 -> 本职业优先 -> 卡牌 ID」顺序排列卡组列表。"""
@@ -130,7 +134,13 @@ def _decode_byd1(cleaned: str, norm: CardNormalizer) -> tuple[int, list[int]]:
     pad = "=" * ((4 - len(b64) % 4) % 4)
     try:
         comp = base64.urlsafe_b64decode((b64 + pad).encode("ascii"))
-        obj = json.loads(zlib.decompress(comp).decode("utf-8"))
+        decomp = zlib.decompressobj()
+        raw_bytes = decomp.decompress(comp, _MAX_DECOMPRESSED_BYTES)
+        if not decomp.eof or decomp.unconsumed_tail != b"":
+            raise ValueError("BYD1 解压体积超出 64KB 安全上限")
+        obj = json.loads(raw_bytes.decode("utf-8"))
+    except ValueError:
+        raise
     except Exception as exc:
         raise ValueError(f"无法解析 BYD1 卡组码：{exc}") from exc
 
@@ -145,8 +155,10 @@ def _decode_byd1(cleaned: str, norm: CardNormalizer) -> tuple[int, list[int]]:
         if not (isinstance(item, list) and len(item) == 2):
             raise ValueError("BYD1 卡组码卡牌项结构损坏")
         raw_id, qty = int(item[0]), int(item[1])
-        if qty <= 0:
+        if not (1 <= qty <= _MAX_SINGLE_CARD_QTY):
             raise ValueError(f"BYD1 卡组码卡牌数量异常：{qty}")
+        if len(cards) + qty > _MAX_TOTAL_DECK_CARDS:
+            raise ValueError(f"BYD1 卡组码总张数超出上限（>{_MAX_TOTAL_DECK_CARDS}）")
         base_id, _ = norm.to_base_id(raw_id, fallback_class_id=cls_id)
         cards.extend([base_id] * qty)
 
@@ -174,7 +186,8 @@ def _extract_dotted_hash(text: str) -> str | None:
     for line in text.splitlines():
         s = line.strip()
         if _HEAD_RE.match(s):
-            return s
+            m_line = _HASH_EXTRACT_RE.search(s)
+            return m_line.group(1) if m_line else s
 
     m = _HASH_EXTRACT_RE.search(text)
     if m:
@@ -247,8 +260,14 @@ def _decode_json_or_list(
                 raw_ids = [int(x) for x in obj["card_ids"]]
             elif isinstance(obj.get("d"), list):
                 for item in obj["d"]:
-                    if isinstance(item, list) and len(item) == 2:
-                        raw_ids.extend([int(item[0])] * int(item[1]))
+                    if not (isinstance(item, list) and len(item) == 2):
+                        raise ValueError("JSON 卡组 d 项结构损坏")
+                    cid_item, qty = int(item[0]), int(item[1])
+                    if not (1 <= qty <= _MAX_SINGLE_CARD_QTY):
+                        raise ValueError(f"JSON 卡组卡牌数量异常：{qty}")
+                    if len(raw_ids) + qty > _MAX_TOTAL_DECK_CARDS:
+                        raise ValueError(f"JSON 卡组总张数超出上限（>{_MAX_TOTAL_DECK_CARDS}）")
+                    raw_ids.extend([cid_item] * qty)
             else:
                 raise ValueError("JSON 卡组对象缺少 cards / card_ids / d 字段")
         else:
@@ -261,6 +280,8 @@ def _decode_json_or_list(
 
     if not raw_ids:
         raise ValueError("卡组列表为空")
+    if len(raw_ids) > _MAX_TOTAL_DECK_CARDS:
+        raise ValueError(f"卡组总张数超出上限（>{_MAX_TOTAL_DECK_CARDS}）")
 
     fb_cls = explicit_cls if (explicit_cls is not None and 0 <= explicit_cls <= 7) else 0
     normalized = [norm.to_base_id(rid, fallback_class_id=fb_cls)[0] for rid in raw_ids]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -89,10 +90,13 @@ def _resolve_meta_variant(
 
 def sync_card_id_map(
     bundle_path: Path = DEFAULT_BUNDLE_PATH,
-    sv_meta_path: Path = _DEFAULT_SV_META_PATH,
+    sv_meta_path: Path | None = None,
     output_path: Path = DEFAULT_CARD_MAP_PATH,
 ) -> dict[str, Any]:
     """从 bundle.json 与 sv_card_meta.json 提取全量卡牌映射与中文名并落盘。"""
+    if sv_meta_path is None:
+        env_meta = os.environ.get("SVWB_CARD_META_PATH", "").strip()
+        sv_meta_path = Path(env_meta) if env_meta else _DEFAULT_SV_META_PATH
     bundle_data = json.loads(bundle_path.read_text(encoding="utf-8"))
     raw_cards = bundle_data["cards"] if isinstance(bundle_data, dict) else bundle_data
 
@@ -138,6 +142,11 @@ def sync_card_id_map(
             base_id = _resolve_meta_variant(raw_id, v, cards_by_id, by_name_class)
             if base_id is not None:
                 variant_to_base[str(raw_id)] = base_id
+    else:
+        _LOGGER.warning(
+            "未找到异画元数据文件 %s（可通过环境变量 SVWB_CARD_META_PATH 指定），仅导出基础卡牌映射",
+            sv_meta_path,
+        )
 
     fallbacks = _compute_class_fallbacks(cards_by_id)
     payload = {

@@ -1,4 +1,6 @@
+import base64
 import json
+import zlib
 from pathlib import Path
 
 import pytest
@@ -25,7 +27,8 @@ def _ensure_bundle_loaded():
 
 
 def test_variant_and_unknown_card_id_normalization(monkeypatch, tmp_path):
-    # Pre-flight ruling: default() must resolve relative to package root, not CWD.
+    # Pre-flight ruling: 清空 lru_cache 后切换工作目录，真实验证 default() 不依赖 CWD
+    CardNormalizer.default.cache_clear()
     monkeypatch.chdir(tmp_path)
     norm = CardNormalizer.default()
 
@@ -47,10 +50,11 @@ def test_variant_and_unknown_card_id_normalization(monkeypatch, tmp_path):
         mapped, is_exact = norm.to_base_id(variant_id)
         assert mapped == expected_base and is_exact is True
 
-    # 全量 982 基础卡都有中文名，且 card_id_map.json 覆盖全部 996 个 70/71 变体
+    # 全量 982 基础卡都有真实中文名，且 card_id_map.json 覆盖全部 996 个 70/71 变体
     assert len(norm.known_bundle_ids) == 982
     for bid in norm.known_bundle_ids:
-        assert norm.card_name_cn(bid) != ""
+        cn_name = norm.card_name_cn(bid)
+        assert cn_name != "" and not cn_name.startswith("未知卡牌")
     map_data = json.loads((REPO_ROOT / "data" / "card_id_map.json").read_text("utf-8"))
     v7x = [k for k in map_data["variant_to_base"] if 70_000_000 <= int(k) < 80_000_000]
     assert len(v7x) >= 996
@@ -63,6 +67,8 @@ def test_variant_and_unknown_card_id_normalization(monkeypatch, tmp_path):
 
 
 def test_ace_and_25_meta_decks_valid_and_cosine_routing(monkeypatch, tmp_path):
+    CardNormalizer.default.cache_clear()
+    DeckRegistry.default.cache_clear()
     monkeypatch.chdir(tmp_path)
     reg = DeckRegistry.default()
 
@@ -101,14 +107,36 @@ def test_ace_and_25_meta_decks_valid_and_cosine_routing(monkeypatch, tmp_path):
     wrong_cls_id, wrong_sim = reg.match_ace_archetype(3, tweaked, threshold=0.75)
     assert wrong_cls_id is None and wrong_sim == 0.0
 
-    # 与王牌完全无关的同职业卡组不应误命中
-    dragon_metas = [d for d in metas if d.class_id == 4 and d.id != "dragon_ramp"]
-    assert dragon_metas
-    # 构造一个纯低费无交集/低重叠测试集验证阈值过滤
-    unrelated = [c for c in dragon_metas[-1].cards if c not in set(aces["dragon_ramp"].cards)]
-    if len(unrelated) >= 40:
-        un_id, un_sim = reg.match_ace_archetype(4, unrelated[:40], threshold=0.75)
-        assert un_id is None and un_sim < 0.75
+    # 同职业不同体系（如海洋节奏龙 vs 跳费龙）余弦相似度应低于 0.75，不会误路由
+    dragon_marine = next(d for d in metas if d.id == "dragon_marine_tempo")
+    un_id, un_sim = reg.match_ace_archetype(4, dragon_marine.cards, threshold=0.75)
+    assert un_id is None and un_sim < 0.75
+
+    # 验证 posterior_candidates 可直接喂入 swb_core.PyArchPosterior 并产出合法后验分布
+    post = swb_core.PyArchPosterior(reg.posterior_candidates(4))
+    probs = post.posterior({10042310: 2})
+    assert len(probs) == len(reg.posterior_candidates(4))
+    assert abs(sum(probs) - 1.0) < 1e-6
+
+
+def test_validate_unlimited_rejects_all_illegal_cases():
+    reg = DeckRegistry.default()
+    base = list(reg.ace_decks()["dragon_ramp"].cards)
+
+    # 1. 职业号越界
+    assert any("主职业" in e for e in reg.validate_unlimited(0, base))
+    assert any("主职业" in e for e in reg.validate_unlimited(8, base))
+    # 2. 张数 != 40
+    assert any("40 张" in e for e in reg.validate_unlimited(4, base[:39]))
+    assert any("40 张" in e for e in reg.validate_unlimited(4, base + [10001120]))
+    # 3. 未知卡牌 ID
+    assert any("未知卡牌" in e for e in reg.validate_unlimited(4, base[:39] + [99999999]))
+    # 4. 衍生/不可收藏卡（90021110 骑士）
+    assert any("衍生卡" in e for e in reg.validate_unlimited(4, base[:39] + [90021110]))
+    # 5. 跨职业卡牌（皇家 10021110 编入龙族 4）
+    assert any("不可编入" in e for e in reg.validate_unlimited(4, base[:39] + [10021110]))
+    # 6. 同名超过 3 张上限
+    assert any("超过同名 3 张上限" in e for e in reg.validate_unlimited(4, base[:36] + [10001120] * 4))
 
 
 def test_deckcode_roundtrips():
@@ -146,8 +174,29 @@ def test_deckcode_roundtrips():
     cls_csv, dec_csv = decode_any_deckcode(",".join(str(x) for x in dragon.cards))
     assert cls_csv == 4 and sorted(dec_csv) == sorted(dragon.cards)
 
-    # 5. 非法卡组码抛出 ValueError
+    # 5. 非法卡组码与边界安全限制（解压炸弹 / qty<=0 / qty 溢出 / 总张数 > 80）抛出 ValueError
     with pytest.raises(ValueError):
         decode_any_deckcode("")
     with pytest.raises(ValueError):
         decode_any_deckcode("BYD1-not_valid_base64!!!")
+
+    # BYD1 qty=0 与超大 qty
+    for bad_qty in (0, -3, 99):
+        bad_payload = json.dumps({"v": 1, "c": 4, "f": 2, "d": [[10042310, bad_qty]]}).encode("utf-8")
+        bad_byd1 = "BYD1-" + base64.urlsafe_b64encode(zlib.compress(bad_payload)).decode("ascii").rstrip("=")
+        with pytest.raises(ValueError):
+            decode_any_deckcode(bad_byd1)
+
+    # BYD1 压缩炸弹（解压后超过 64KB）
+    bomb_payload = b'{"v":1,"c":4,"f":2,"d":' + b"[" + b",".join([b"[10042310,1]"] * 6000) + b"]}"
+    bomb_byd1 = "BYD1-" + base64.urlsafe_b64encode(zlib.compress(bomb_payload)).decode("ascii").rstrip("=")
+    with pytest.raises(ValueError):
+        decode_any_deckcode(bomb_byd1)
+
+    # JSON d 项 qty<=0 与累计张数 > 80
+    with pytest.raises(ValueError):
+        decode_any_deckcode(json.dumps({"c": 4, "d": [[10042310, 0]]}))
+    with pytest.raises(ValueError):
+        decode_any_deckcode(json.dumps({"c": 4, "d": [[10042310, 40], [10041310, 40], [10001120, 1]]}))
+    with pytest.raises(ValueError):
+        decode_any_deckcode(json.dumps([10042310] * 81))
