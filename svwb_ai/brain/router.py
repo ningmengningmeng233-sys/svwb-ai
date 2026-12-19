@@ -332,6 +332,7 @@ class BrainRouter:
         self._net_servers: dict[str, swb_core.NetServer] = {}
         self._teacher_cache: dict[tuple[str, int, int, bool], swb_core.Teacher] = {}
         self._configured_beliefs: set[tuple[str, int, int, bool, int]] = set()
+        self._plan_cache: dict[tuple[str, bytes], tuple[float, bool, list[TurnStepAdvice]]] = {}
 
         # 专用 1 线程急速斩杀探针，避免冷启动线程池抖动并把斩杀响应压在几毫秒内
         self._lethal_probe = swb_core.Teacher(
@@ -436,19 +437,19 @@ class BrainRouter:
         legal_count: int,
         has_net: bool,
     ) -> tuple[int, int, bool]:
-        """根据剩余预算与分支复杂度，在 worlds(8..12) 与 beam(16..24) 间自适应缩放。"""
+        """根据剩余预算与分支复杂度，在 worlds(6..12) 与 beam(12..24) 间自适应缩放。"""
         budget = max(200, int(time_budget_ms))
         if budget <= 500:
-            return 8, 16, False
+            return 6, 12, False
         if budget <= 950:
-            return 8, 16, True
+            return 6, 12, True
         if budget <= 1350:
-            if has_net or legal_count >= 14:
-                return 8, 16, True
-            return 10, 20, True
-        if has_net or legal_count >= 16:
+            if has_net or legal_count >= 12:
+                return 6, 12, True
             return 8, 16, True
-        return 12, 24, True
+        if has_net or legal_count >= 16:
+            return 8, 14, True
+        return 10, 20, True
 
     def _get_teacher(
         self,
@@ -501,24 +502,31 @@ class BrainRouter:
             self._configured_beliefs.add(belief_key)
         return teacher
 
-    def _translate_line(
+    def _translate_and_cache_line(
         self,
         game: swb_core.Game,
         line: list[int],
         q_map: dict[int, float],
         fallback_q: float,
+        *,
+        routed_model: str,
+        win_prob: float,
+        is_lethal: bool,
     ) -> list[TurnStepAdvice]:
         if not line:
             return []
         steps: list[TurnStepAdvice] = []
+        state_keys: list[bytes] = []
         sim = game.clone_game()
+        dp0 = sim.decision_player
         for idx, raw_act in enumerate(line):
             aid = int(raw_act)
-            if sim.terminated:
+            if sim.terminated or sim.decision_player != dp0:
                 break
             legal = sim.legal_actions()
             if aid not in legal:
                 break
+            state_keys.append(bytes(sim.observation_v3(dp0)))
             txt = action_to_chinese(sim, aid, normalizer=self._norm)
             qv = float(q_map.get(aid, fallback_q)) if idx == 0 else float(fallback_q)
             steps.append(TurnStepAdvice(action_id=aid, text_cn=txt, q_value=qv))
@@ -526,6 +534,16 @@ class BrainRouter:
                 sim.step(aid)
             except Exception:
                 break
+        # 缓存同回合后续确定性步骤（若遇抽牌/随机导致状态指纹变化则自动 miss 重搜）
+        if len(steps) > 1:
+            if len(self._plan_cache) > 64:
+                self._plan_cache.clear()
+            for idx in range(1, len(steps)):
+                self._plan_cache[(routed_model, state_keys[idx])] = (
+                    win_prob,
+                    is_lethal,
+                    steps[idx:],
+                )
         return steps
 
     def _peek_routed_model(self, my_class: int, my_deck_cards: list[int]) -> str:
@@ -593,6 +611,27 @@ class BrainRouter:
                 elapsed_ms=elapsed,
             )
 
+        if len(legal) == 1:
+            only_act = int(legal[0])
+            routed_model = self._peek_routed_model(my_class, my_deck_cards)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            return BrainDecision(
+                recommended_action=only_act,
+                win_prob=0.5,
+                is_lethal=False,
+                steps_cn=[
+                    TurnStepAdvice(
+                        action_id=only_act,
+                        text_cn=action_to_chinese(game, only_act, self._norm),
+                        q_value=0.0,
+                    )
+                ],
+                routed_model=routed_model,
+                opp_top_archetypes=opp_profile.top_archetypes,
+                opp_warnings_cn=opp_profile.warnings_cn,
+                elapsed_ms=elapsed,
+            )
+
         # 1. 急速必杀剪枝路径（先于 ONNX 冷加载执行，确保 <= 50ms 瞬时出招）
         try:
             lethal_found, _bound, _opp_hp = self._lethal_probe.lethal_check(game, budget=4000)
@@ -605,7 +644,16 @@ class BrainRouter:
                 best_act = int(an["action"])
                 line = [int(a) for a in (an.get("line") or [best_act])]
                 q_map = {int(a): float(v) for a, v in (an.get("q") or [])}
-                steps_cn = self._translate_line(game, line, q_map, fallback_q=1.0)
+                routed_model = self._peek_routed_model(my_class, my_deck_cards)
+                steps_cn = self._translate_and_cache_line(
+                    game,
+                    line,
+                    q_map,
+                    fallback_q=1.0,
+                    routed_model=routed_model,
+                    win_prob=1.0,
+                    is_lethal=True,
+                )
                 if not steps_cn:
                     steps_cn = [
                         TurnStepAdvice(
@@ -614,7 +662,6 @@ class BrainRouter:
                             q_value=1.0,
                         )
                     ]
-                routed_model = self._peek_routed_model(my_class, my_deck_cards)
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 return BrainDecision(
                     recommended_action=steps_cn[0].action_id,
@@ -622,6 +669,25 @@ class BrainRouter:
                     is_lethal=True,
                     steps_cn=steps_cn,
                     routed_model=routed_model,
+                    opp_top_archetypes=opp_profile.top_archetypes,
+                    opp_warnings_cn=opp_profile.warnings_cn,
+                    elapsed_ms=elapsed,
+                )
+
+        # 1.5 同回合确定性连招缓存命中（无随机偏差时 <2ms 瞬时给出下一步）
+        peek_model = self._peek_routed_model(my_class, my_deck_cards)
+        obs_key = (peek_model, bytes(game.observation_v3(game.decision_player)))
+        cached = self._plan_cache.pop(obs_key, None)
+        if cached is not None:
+            c_wp, c_lethal, c_steps = cached
+            if c_steps and c_steps[0].action_id in legal:
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                return BrainDecision(
+                    recommended_action=c_steps[0].action_id,
+                    win_prob=c_wp,
+                    is_lethal=c_lethal,
+                    steps_cn=c_steps,
+                    routed_model=peek_model,
                     opp_top_archetypes=opp_profile.top_archetypes,
                     opp_warnings_cn=opp_profile.warnings_cn,
                     elapsed_ms=elapsed,
@@ -658,7 +724,15 @@ class BrainRouter:
         line = [int(a) for a in (an.get("line") or [best_act])]
         if not line:
             line = [best_act]
-        steps_cn = self._translate_line(game, line, q_map, fallback_q=best_q)
+        steps_cn = self._translate_and_cache_line(
+            game,
+            line,
+            q_map,
+            fallback_q=best_q,
+            routed_model=routed_model,
+            win_prob=win_prob,
+            is_lethal=is_lethal,
+        )
         if not steps_cn:
             steps_cn = [
                 TurnStepAdvice(

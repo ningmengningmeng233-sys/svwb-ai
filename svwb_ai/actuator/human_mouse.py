@@ -6,6 +6,7 @@ import ctypes
 import ctypes.wintypes as wt
 import math
 import random
+import sys
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -365,16 +366,30 @@ class HumanMouseDriver:
         if self._custom_sleep is not None:
             self._custom_sleep(dt)
             return not self.is_emergency_stopped()
-        # 分片 wait（最多 8ms 一片）确保无论信号来自 RegisterHotKey 还是 GetAsyncKeyState 均 <50ms 响应
+        # 分片 wait（Windows 下启用 1ms 时钟粒度保证 F12 急停稳定 <20ms）
+        winmm = None
+        if sys.platform == "win32":
+            try:
+                winmm = ctypes.windll.winmm
+                winmm.timeBeginPeriod(1)
+            except Exception:
+                winmm = None
         end_t = self._clock() + dt
-        while True:
-            if self.is_emergency_stopped():
-                return False
-            rem = end_t - self._clock()
-            if rem <= 0:
-                return True
-            if self._estop_event.wait(min(0.008, rem)):
-                return False
+        try:
+            while True:
+                if self.is_emergency_stopped():
+                    return False
+                rem = end_t - self._clock()
+                if rem <= 0:
+                    return True
+                if self._estop_event.wait(min(0.004, rem)):
+                    return False
+        finally:
+            if winmm is not None:
+                try:
+                    winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
 
     def move_to(self, target: tuple[int, int]) -> MouseMoveResult:
         """按三次贝塞尔轨迹将鼠标移动至 target，检测 F12 急停与 >80px 真人抢鼠。"""

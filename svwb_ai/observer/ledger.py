@@ -30,6 +30,7 @@ class LedgerSnapshot:
     desync_need_cancel: bool
     desync_reason: str | None
     live_spec_dict: dict[str, Any]
+    is_animating: bool = False
 
 
 @dataclass
@@ -467,6 +468,7 @@ class MatchLedger:
             desync_need_cancel=self.desync_need_cancel,
             desync_reason=self.desync_reason,
             live_spec_dict=live_spec,
+            is_animating=bool(getattr(frame, "is_animating", False)),
         )
         self._last_snapshot = snapshot
         if self.replay_path is not None:

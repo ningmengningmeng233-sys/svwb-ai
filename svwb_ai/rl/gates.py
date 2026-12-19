@@ -29,6 +29,10 @@ class GateConfig:
     min_lethal_pass_rate: float = 1.0
     min_tactical_top1: float = 0.55
     crn_pairs: int = 200
+    crn_vs_teacher: bool = True
+    crn_teacher_worlds: int = 4
+    crn_teacher_beam: int = 12
+    crn_teacher_reply: bool = True
     min_winrate_gain: float = 0.0
     max_inference_ms: float = 600.0
     require_winrate_gain: bool = True
@@ -146,8 +150,10 @@ def _run_batch_games(
                     elif r_target == 0.0:
                         wins += 0.5
 
+    # 未完赛（超时）按 0.5 平局计入总分母，绝不从分母静默丢弃
+    unfinished = int((~finished).sum())
     errors = int(error_slots.sum())
-    winrate = wins / max(1, int(finished.sum()))
+    winrate = (wins + 0.5 * unfinished) / max(1, n)
     return errors, float(winrate)
 
 
@@ -246,6 +252,58 @@ def _evaluate_tactical_gate(
     return hits / len(items), float(np.mean(regrets)), len(items)
 
 
+def _evaluate_vs_teacher_crn(
+    candidate: LocalInferenceEngine,
+    target_spec: DeckSpec,
+    metas: list[DeckSpec],
+    crn_pairs: int,
+    threads: int,
+    seed: int,
+    *,
+    worlds: int = 4,
+    beam: int = 12,
+    reply: bool = True,
+) -> tuple[float, float, float, int]:
+    """真·CRN 门禁：Candidate(Net+Teacher) vs 纯启发式 Teacher 同种子同卡组先后手实打。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    n_pairs = max(1, int(crn_pairs))
+    srv = candidate.bind_net_server(max_batch=256, min_rows=4, max_wait_us=500)
+    games_spec: list[tuple[list[int], int, list[int], int, int, int]] = []
+    for i in range(n_pairs):
+        opp = metas[i % len(metas)]
+        g_seed = int(seed) + 50000 + i * 97
+        games_spec.append((list(target_spec.cards), target_spec.class_id, list(opp.cards), opp.class_id, g_seed, 0))
+        games_spec.append((list(opp.cards), opp.class_id, list(target_spec.cards), target_spec.class_id, g_seed, 1))
+
+    def _play_one(idx_spec: tuple[int, tuple[list[int], int, list[int], int, int, int]]) -> float:
+        idx, (d0, c0, d1, c1, g_seed, my_seat) = idx_spec
+        t_cand = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 11)
+        t_cand.set_net(srv, alpha=0.5, prior_k=6)
+        t_base = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 29)
+        g = swb_core.new_game(d0, c0, d1, c1, g_seed, 0)
+        for _ in range(320):
+            if g.terminated:
+                break
+            act = t_cand.act(g) if g.decision_player == my_seat else t_base.act(g)
+            g.step(act)
+        if not g.terminated:
+            return 0.5
+        if g.winner == my_seat:
+            return 1.0
+        if g.winner in (0, 1):
+            return 0.0
+        return 0.5
+
+    workers = max(1, min(int(threads), len(games_spec)))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        scores = list(ex.map(_play_one, enumerate(games_spec)))
+
+    cand_wr = float(sum(scores) / max(1, len(scores)))
+    base_wr = float(1.0 - cand_wr)
+    return cand_wr, base_wr, cand_wr - 0.5, len(games_spec)
+
+
 def _evaluate_crn_gate(
     candidate: LocalInferenceEngine,
     baseline: LocalInferenceEngine | None,
@@ -254,8 +312,27 @@ def _evaluate_crn_gate(
     crn_pairs: int,
     threads: int,
     seed: int,
-) -> tuple[float, float, float, int]:
+    *,
+    vs_teacher: bool = True,
+    teacher_worlds: int = 4,
+    teacher_beam: int = 12,
+    teacher_reply: bool = True,
+) -> tuple[float, float, float, int, str]:
     """Gate 4：固定 (meta_deck_i, seed_i) × 先后手 CRN 配对擂台。"""
+    if baseline is None and vs_teacher:
+        c_wr, b_wr, delta, total = _evaluate_vs_teacher_crn(
+            candidate,
+            target_spec,
+            metas,
+            crn_pairs,
+            threads,
+            seed,
+            worlds=teacher_worlds,
+            beam=teacher_beam,
+            reply=teacher_reply,
+        )
+        return c_wr, b_wr, delta, total, "heuristic_teacher"
+
     pairs: list[tuple[list[int], int, list[int], int]] = []
     seeds: list[int] = []
     seats: list[int] = []
@@ -275,10 +352,8 @@ def _evaluate_crn_gate(
     _, cand_wr = _run_batch_games(candidate, pairs, seeds, threads, target_seats=seat_arr, opponent_engine=baseline)
     if baseline is not None:
         _, base_wr = _run_batch_games(baseline, pairs, seeds, threads, target_seats=seat_arr, opponent_engine=candidate)
-    else:
-        # 无基线模型时，以均等随机合法策略同组同种子陪练作对照
-        base_wr = 0.5
-    return cand_wr, base_wr, cand_wr - base_wr, len(pairs)
+        return cand_wr, base_wr, cand_wr - base_wr, len(pairs), "baseline_ckpt"
+    return cand_wr, 1.0 - cand_wr, cand_wr - 0.5, len(pairs), "random_legal"
 
 
 def _measure_latency_p95(engine: LocalInferenceEngine) -> float:
@@ -339,8 +414,8 @@ def evaluate_five_gates(
         cfg.tactical_limit,
     )
 
-    # Gate 4: 400 局 CRN 同种子配对擂台
-    cand_wr, base_wr, wr_delta, crn_games = _evaluate_crn_gate(
+    # Gate 4: 同种子配对擂台（无 baseline 时默认与纯启发式 Teacher 实打，绝不再刷随机对手）
+    cand_wr, base_wr, wr_delta, crn_games, eval_opp = _evaluate_crn_gate(
         cand_eng,
         base_eng,
         target_spec,
@@ -348,9 +423,13 @@ def evaluate_five_gates(
         cfg.crn_pairs,
         cfg.threads,
         cfg.seed,
+        vs_teacher=cfg.crn_vs_teacher,
+        teacher_worlds=cfg.crn_teacher_worlds,
+        teacher_beam=cfg.crn_teacher_beam,
+        teacher_reply=cfg.crn_teacher_reply,
     )
 
-    # Gate 5: 推理延迟门禁
+    # Gate 5: 推理延迟门禁（单步前向 P95）
     p95_ms = _measure_latency_p95(cand_eng)
 
     passed = (
@@ -381,5 +460,8 @@ def evaluate_five_gates(
         winrate_delta=float(wr_delta),
         crn_games=int(crn_games),
         latency_ms_p95=float(p95_ms),
-        details={"raw_policy_lethal_rate": float(raw_lethal_rate)},
+        details={
+            "raw_policy_lethal_rate": float(raw_lethal_rate),
+            "eval_opponent": eval_opp,
+        },
     )

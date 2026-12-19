@@ -103,7 +103,8 @@ def ensure_rust_and_build_swb_core(
 
     subprocess.run(cmd, cwd=str(crate_dir), check=True)
 
-    target_dir = crate_dir / "target" / cargo_profile
+    subdir = "debug" if cargo_profile == "dev" else cargo_profile
+    target_dir = crate_dir / "target" / subdir
     if os.name == "nt":
         src_lib = target_dir / "swb_core.dll"
         dst_lib = repo_root / "svwb_ai" / "swb_core.pyd"
@@ -175,6 +176,13 @@ def run_remote_training(
     crn_pairs: int | None = None,
     threads: int | None = None,
     skip_build: bool = False,
+    d_model: int = 256,
+    n_layers: int = 4,
+    nhead: int = 8,
+    teacher_worlds: int = 4,
+    teacher_beam: int = 12,
+    crn_worlds: int = 4,
+    crn_beam: int = 12,
 ) -> dict[str, GateReport]:
     """在 Colab GPU 上执行全套 Stage A -> Stage B -> Stage C 训练与产物打包。"""
     root = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
@@ -204,6 +212,12 @@ def run_remote_training(
     for deck_id in decks:
         deck_dir = models_dir / deck_id
         deck_dir.mkdir(parents=True, exist_ok=True)
+        print(
+            f"[remote_worker] >>> Start {deck_id}: d_games={d_games}, s_games={s_games}, "
+            f"ppo_updates={b_updates}, num_envs={b_envs}, net={d_model}x{n_layers}h{nhead}, "
+            f"device={hw['device_name']}",
+            flush=True,
+        )
 
         distill_cfg = DistillConfig(
             games=d_games,
@@ -211,12 +225,19 @@ def run_remote_training(
             epochs=p["distill_epochs"],
             out_dir=deck_dir,
             threads=n_threads,
+            worlds=int(teacher_worlds),
+            beam=int(teacher_beam),
+            reply=True,
+            d_model=int(d_model),
+            n_layers=int(n_layers),
+            nhead=int(nhead),
             amp=True,
             sparring_ckpt=shared_sparring_pt,
         )
         stage_a_pt, returned_sparring = run_stage_a_distillation(deck_id, distill_cfg)
         if not shared_sparring_pt.is_file() and returned_sparring.is_file():
             shutil.copy2(returned_sparring, shared_sparring_pt)
+        print(f"[remote_worker] Stage A complete for {deck_id}: {stage_a_pt}", flush=True)
 
         ppo_cfg = PPOConfig(
             num_envs=b_envs,
@@ -233,6 +254,7 @@ def run_remote_training(
             sparring_ckpt=shared_sparring_pt,
             cfg=ppo_cfg,
         )
+        print(f"[remote_worker] Stage B PPO complete for {deck_id}: {best_pt}", flush=True)
 
         final_pt = deck_dir / "model.pt"
         final_onnx = deck_dir / "model.onnx"
@@ -242,10 +264,15 @@ def run_remote_training(
         if best_onnx.is_file() and best_onnx.resolve() != final_onnx.resolve():
             shutil.copy2(best_onnx, final_onnx)
 
+        # Stage C-1: 真·强对手门禁（Candidate Net+Teacher vs 纯启发式 Teacher）
         gate_cfg = GateConfig(
             legality_games=p["legality_games"],
             crn_pairs=c_pairs,
-            threads=min(8, n_threads),
+            crn_vs_teacher=True,
+            crn_teacher_worlds=int(crn_worlds),
+            crn_teacher_beam=int(crn_beam),
+            crn_teacher_reply=True,
+            threads=min(12, n_threads),
         )
         report = evaluate_five_gates(
             deck_id=deck_id,
@@ -253,9 +280,48 @@ def run_remote_training(
             baseline_ckpt=None,
             cfg=gate_cfg,
         )
+        # Stage C-2: 补充记录 Stage B vs Stage A 真实进步幅度
+        ab_cfg = GateConfig(
+            legality_games=16,
+            lethal_limit=1,
+            tactical_limit=1,
+            crn_pairs=min(50, max(8, c_pairs)),
+            crn_vs_teacher=False,
+            require_tactical_gate=False,
+            require_winrate_gain=False,
+            threads=min(12, n_threads),
+        )
+        ab_report = evaluate_five_gates(
+            deck_id=deck_id,
+            candidate_ckpt=final_pt,
+            baseline_ckpt=stage_a_pt,
+            cfg=ab_cfg,
+        )
+        report.details["stage_b_vs_stage_a_winrate"] = float(ab_report.candidate_winrate)
+        report.details["stage_b_vs_stage_a_delta"] = float(ab_report.winrate_delta)
+        report.details["training_spec"] = {
+            "distill_games": d_games,
+            "sparring_games": s_games,
+            "distill_epochs": p["distill_epochs"],
+            "ppo_updates": b_updates,
+            "num_envs": b_envs,
+            "rollout_steps": p["rollout_steps"],
+            "d_model": int(d_model),
+            "n_layers": int(n_layers),
+            "nhead": int(nhead),
+            "gpu": hw["device_name"],
+        }
         (deck_dir / "eval_report.json").write_text(
             json.dumps(asdict(report), ensure_ascii=False, indent=2),
             encoding="utf-8",
+        )
+        print(
+            f"[remote_worker] Gate {deck_id}: passed={report.passed} "
+            f"vs_teacher_wr={report.candidate_winrate:.1%} (n={report.crn_games}) "
+            f"stage_b_vs_a={ab_report.candidate_winrate:.1%} "
+            f"lethal={report.lethal_solved}/{report.lethal_total} "
+            f"tac_top1={report.tactical_top1:.1%}",
+            flush=True,
         )
         reports[deck_id] = report
 
@@ -278,6 +344,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--num-envs", type=int, default=None)
     parser.add_argument("--crn-pairs", type=int, default=None)
     parser.add_argument("--threads", type=int, default=None)
+    parser.add_argument("--d-model", type=int, default=256)
+    parser.add_argument("--n-layers", type=int, default=4)
+    parser.add_argument("--nhead", type=int, default=8)
+    parser.add_argument("--teacher-worlds", type=int, default=4)
+    parser.add_argument("--teacher-beam", type=int, default=12)
+    parser.add_argument("--crn-worlds", type=int, default=4)
+    parser.add_argument("--crn-beam", type=int, default=12)
     parser.add_argument("--repo-root", default=str(_DEFAULT_REPO_ROOT))
     parser.add_argument("--out-tar", default="/content/svwb_out.tar.gz")
     parser.add_argument("--skip-build", action="store_true")
@@ -297,6 +370,13 @@ def main(argv: list[str] | None = None) -> int:
         crn_pairs=args.crn_pairs,
         threads=args.threads,
         skip_build=args.skip_build,
+        d_model=args.d_model,
+        n_layers=args.n_layers,
+        nhead=args.nhead,
+        teacher_worlds=args.teacher_worlds,
+        teacher_beam=args.teacher_beam,
+        crn_worlds=args.crn_worlds,
+        crn_beam=args.crn_beam,
     )
     summary = {k: {"passed": v.passed, "winrate_delta": v.winrate_delta} for k, v in reports.items()}
     print(json.dumps(summary, ensure_ascii=False))

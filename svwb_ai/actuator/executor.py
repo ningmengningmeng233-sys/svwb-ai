@@ -83,8 +83,16 @@ def _extract_lifecycle(obj: Any) -> tuple[LedgerSnapshot | None, str | None]:
     return obj, (str(lc_attr) if lc_attr is not None else (str(phase) if phase is not None else None))
 
 
-def _has_state_advanced(before: LedgerSnapshot, after: LedgerSnapshot) -> bool:
+def _has_state_advanced(
+    before: LedgerSnapshot,
+    after: LedgerSnapshot,
+    *,
+    action_id: int | None = None,
+) -> bool:
     if bool(getattr(after, "is_animating", False)):
+        return False
+    # 非结束回合动作若意外落入对手回合，绝不误判为己方动作成功推进
+    if action_id != END_TURN and after.phase == "opponent":
         return False
     if after.turn != before.turn or after.phase != before.phase:
         return True
@@ -280,7 +288,12 @@ class ActuatorController:
     def close(self) -> None:
         self.mouse.stop_hotkey_listener()
 
-    def _perform_ui_action(self, action_id: int, snap: LedgerSnapshot) -> MouseMoveResult:
+    def _perform_ui_action(
+        self,
+        action_id: int,
+        snap: LedgerSnapshot,
+        action_desc: dict[str, Any] | None = None,
+    ) -> MouseMoveResult:
         """将 swb-core action-112-v2 编码映射为 16:9 键鼠点击/拖拽序列。"""
         aid = int(action_id)
         spec = snap.live_spec_dict or {}
@@ -328,7 +341,25 @@ class ActuatorController:
         if CHOICE_OFFSET <= aid < GRAVEYARD_PREV_PAGE:
             ci = aid - CHOICE_OFFSET
             if snap.phase == "mulligan":
+                # 4-bit 换牌掩码：逐一点选要换掉的起手牌，再点确定按钮
+                for slot_idx in range(4):
+                    if (ci >> slot_idx) & 1:
+                        mv = self.mouse.click(self.coords.mulligan_slot(slot_idx))
+                        if not mv.completed:
+                            return mv
                 return self.mouse.click(self.coords.mulligan_confirm_button())
+            # 根据动作语义判断指向目标：场上敌方/我方随从或敌方主战者优先点真实棋盘槽位
+            if isinstance(action_desc, dict):
+                tgt = action_desc.get("target") or action_desc
+                t_kind = str(tgt.get("kind", "")).lower()
+                t_side = str(tgt.get("side", "")).lower()
+                t_slot = tgt.get("slot")
+                if t_kind == "leader" or t_side == "opp_leader":
+                    return self.mouse.click(self.coords.opp_leader())
+                if t_side in ("opp", "enemy", "opponent") and isinstance(t_slot, int):
+                    return self.mouse.click(self.coords.opp_board_slot(t_slot, total_opp))
+                if t_side in ("me", "ally", "self") and isinstance(t_slot, int):
+                    return self.mouse.click(self.coords.ally_board_slot(t_slot, total_ally))
             return self.mouse.click(self.coords.choice_slot(ci))
 
         if aid == GRAVEYARD_PREV_PAGE:
@@ -367,6 +398,7 @@ class ActuatorController:
         *,
         lifecycle: str | None = None,
         lifecycle_fn: Callable[[], str] | None = None,
+        action_desc: dict[str, Any] | None = None,
     ) -> ExecutionResult:
         """执行单步 UI 动作并轮询回读状态：2.5s 未推进自动右键取消，遇 unknown_modal 熔断，F12 50ms 急停。"""
         t0 = self._clock()
@@ -396,7 +428,7 @@ class ActuatorController:
                 elapsed_ms=(self._clock() - t0) * 1000.0,
             )
 
-        mv = self._perform_ui_action(action_id, snap_before)
+        mv = self._perform_ui_action(action_id, snap_before, action_desc=action_desc)
         if not mv.completed:
             if mv.reason == "emergency_stop":
                 self.on_emergency_stop()
@@ -472,7 +504,7 @@ class ActuatorController:
                         elapsed_ms=(self._clock() - t0) * 1000.0,
                         snap_after=snap_next,
                     )
-                if _has_state_advanced(snap_before, snap_next):
+                if _has_state_advanced(snap_before, snap_next, action_id=int(action_id)):
                     return ExecutionResult(
                         status="success",
                         action_id=int(action_id),

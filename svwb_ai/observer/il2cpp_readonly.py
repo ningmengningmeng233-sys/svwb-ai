@@ -108,6 +108,7 @@ class RawBattleFrame:
     opp: RawPlayerSnapshot
     process_identity: int = 0
     observed_action: int | None = None
+    is_animating: bool = False
 
 
 @dataclass(slots=True)
@@ -448,6 +449,26 @@ class MockBufferMemoryBackend(MemoryBackend):
     def process_identity(self) -> int:
         return self._identity
 
+    def allocate_zero_region(self, base: int, size: int) -> None:
+        """在模拟内存中初始化一段连续可读区域（用于单测验证零注入堆扫描）。"""
+        for off in range(size):
+            self._mem.setdefault(base + off, 0)
+
+    def readable_ranges(self) -> list[tuple[int, int]]:
+        if not self._mem:
+            return []
+        addrs = sorted(self._mem.keys())
+        ranges: list[tuple[int, int]] = []
+        start = prev = addrs[0]
+        for a in addrs[1:]:
+            if a == prev + 1:
+                prev = a
+            else:
+                ranges.append((start, prev - start + 1))
+                start = prev = a
+        ranges.append((start, prev - start + 1))
+        return ranges
+
 
 # ---------------------------------------------------------------------------
 # Il2CppClass dynamic reflection + Double-read anti-torn-frame primitives
@@ -679,6 +700,196 @@ class DualClientReader:
         self.schema = _load_schema(schema_path)
         self.inspector = Il2CppInspector(backend) if backend is not None else None
         self.session: ClientSession | None = None
+        self._class_ptr_cache: dict[str, int] = {}
+
+    def _infer_class_id_from_cards(
+        self,
+        hand: list[RawHandCard],
+        field: list[RawFieldCard],
+        played: list[int],
+    ) -> int:
+        """当国服 MPO 未暴露 _classId 时，由手牌/场面/已打非中立卡牌反推职业 ID(1..7)。"""
+        from svwb_ai.cards.master_sync import CardNormalizer
+
+        norm = CardNormalizer.default()
+        sample_ids = [c.card_id for c in hand if c.card_id > 0]
+        sample_ids.extend(c.card_id for c in field if c.card_id > 0)
+        sample_ids.extend(played)
+        for cid in sample_ids:
+            base_id, exact = norm.to_base_id(cid)
+            if not exact:
+                continue
+            info = norm.card_info(base_id)
+            if info:
+                cls_id = int(info.get("class_id", 0))
+                if 1 <= cls_id <= 7:
+                    return cls_id
+        return 0
+
+    def _find_il2cpp_class_ptr(
+        self,
+        class_name_target: str,
+        required_fields: tuple[str, ...],
+        ranges: list[tuple[int, int]],
+        deadline: float,
+        max_bytes: int,
+    ) -> int | None:
+        """纯外部只读两步反射定位运行期 Il2CppClass*：先找元数据类名串，再找指向该串的 Klass 结构。"""
+        if class_name_target in self._class_ptr_cache:
+            return self._class_ptr_cache[class_name_target]
+        assert self.backend is not None and self.inspector is not None
+
+        needle_str = b"\x00" + class_name_target.encode("ascii") + b"\x00"
+        name_addrs: list[int] = []
+        scanned = 0
+        chunk_sz = 4 * 1024 * 1024
+        for base, size in ranges:
+            off = 0
+            while off < size and time.monotonic() < deadline and scanned < max_bytes:
+                ln = min(chunk_sz, size - off)
+                buf = self.backend.read_mem(base + off, ln)
+                scanned += ln
+                if buf:
+                    pos = buf.find(needle_str)
+                    while pos >= 0:
+                        name_addrs.append(base + off + pos + 1)
+                        pos = buf.find(needle_str, pos + 1)
+                off += ln if ln <= 64 or off + ln >= size else ln - 64
+            if name_addrs:
+                break
+
+        if not name_addrs:
+            return None
+
+        ptr_needles = [struct.pack("<Q", addr) for addr in name_addrs[:8]]
+        scanned = 0
+        for base, size in ranges:
+            off = 0
+            while off < size and time.monotonic() < deadline and scanned < max_bytes:
+                ln = min(chunk_sz, size - off)
+                buf = self.backend.read_mem(base + off, ln)
+                scanned += ln
+                if buf:
+                    for pn in ptr_needles:
+                        pos = buf.find(pn)
+                        while pos >= 0:
+                            klass = base + off + pos - 16
+                            if klass > 0 and klass % 8 == 0:
+                                flds = self.inspector.fields_for(klass)
+                                if all(req in flds for req in required_fields):
+                                    self._class_ptr_cache[class_name_target] = klass
+                                    return klass
+                            pos = buf.find(pn, pos + 8)
+                off += ln if ln <= 64 or off + ln >= size else ln - 64
+        return None
+
+    def discover_battle_roots(
+        self,
+        *,
+        max_scan_mb: int = 512,
+        timeout_sec: float = 3.0,
+    ) -> bool:
+        """零注入只读堆扫描：自动发现活体 BattleStatePlayerMpo / BattleManagerBase / BattleView 根地址。"""
+        if self.backend is None or self.inspector is None:
+            return False
+        ranges = self.backend.readable_ranges()
+        if not ranges:
+            return False
+
+        deadline = time.monotonic() + max(0.2, float(timeout_sec))
+        max_bytes = max(1, int(max_scan_mb)) * 1024 * 1024
+        chunk_sz = 4 * 1024 * 1024
+
+        if self.client_profile == "steam_intl":
+            bv_klass = self._find_il2cpp_class_ptr(
+                "BattleView",
+                ("_allyPlayer", "_oppoPlayer"),
+                ranges,
+                deadline,
+                max_bytes,
+            )
+            if not bv_klass:
+                return False
+            pat = struct.pack("<Q", bv_klass)
+            scanned = 0
+            for base, size in ranges:
+                off = 0
+                while off < size and time.monotonic() < deadline and scanned < max_bytes:
+                    ln = min(chunk_sz, size - off)
+                    buf = self.backend.read_mem(base + off, ln)
+                    scanned += ln
+                    if buf:
+                        pos = buf.find(pat)
+                        while pos >= 0:
+                            cand = base + off + pos
+                            if cand % 8 == 0:
+                                ally = self.inspector.read_ptr_field(cand, "_allyPlayer")
+                                oppo = self.inspector.read_ptr_field(cand, "_oppoPlayer")
+                                if ally and oppo and self.inspector.instance_of(oppo, "BattlePlayerViewOppo"):
+                                    self.root_address = cand
+                                    return True
+                            pos = buf.find(pat, pos + 8)
+                    off += ln if ln <= 64 or off + ln >= size else ln - 64
+            return False
+
+        # CN MuMu: 优先定位 BattleStatePlayerMpo 活体对象（我方 + 对手）与 BattleManagerBase
+        mpo_klass = self._find_il2cpp_class_ptr(
+            "BattleStatePlayerMpo",
+            ("<HandCards>k__BackingField", "<Life>k__BackingField", "<DeckCount>k__BackingField"),
+            ranges,
+            deadline,
+            max_bytes,
+        )
+        if not mpo_klass:
+            return False
+
+        pat = struct.pack("<Q", mpo_klass)
+        candidates: list[tuple[int, int, int, int]] = []  # (turn, hand_cnt, life, addr)
+        seen_cands: set[int] = set()
+        scanned = 0
+        for base, size in ranges:
+            off = 0
+            while off < size and time.monotonic() < deadline and scanned < max_bytes:
+                ln = min(chunk_sz, size - off)
+                buf = self.backend.read_mem(base + off, ln)
+                scanned += ln
+                if buf:
+                    pos = buf.find(pat)
+                    while pos >= 0:
+                        cand = base + off + pos
+                        if cand % 8 == 0 and cand != mpo_klass and cand not in seen_cands:
+                            seen_cands.add(cand)
+                            deck = self.inspector.read_i32_field(cand, "<DeckCount>k__BackingField")
+                            life = self.inspector.read_i32_field(cand, "<Life>k__BackingField")
+                            turn = self.inspector.read_i32_field(cand, "<Turn>k__BackingField")
+                            hptr = self.inspector.read_ptr_field(cand, "<HandCards>k__BackingField")
+                            fptr = self.inspector.read_ptr_field(cand, "<FieldCards>k__BackingField")
+                            if (
+                                deck is not None
+                                and life is not None
+                                and hptr
+                                and fptr
+                                and 0 <= deck <= 60
+                                and 0 <= life <= 30
+                            ):
+                                # 二次用完整 MPO 解析器核验，彻底过滤 FieldInfo.owner 等伪命中指针
+                                parsed = self._read_mpo_player(cand, is_opponent=False)
+                                if parsed is not None:
+                                    candidates.append((int(turn or 0), len(parsed.hand), int(life), cand))
+                        pos = buf.find(pat, pos + 8)
+                off += ln if ln <= 64 or off + ln >= size else ln - 64
+            if len(candidates) >= 16:
+                break
+
+        if not candidates:
+            return False
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        self.me_mpo_address = candidates[0][3]
+        if len(candidates) >= 2 and candidates[1][3] != self.me_mpo_address:
+            self.opp_mpo_address = candidates[1][3]
+        else:
+            self.opp_mpo_address = None
+        return True
 
     def attach_any(
         self,
@@ -959,6 +1170,8 @@ class DualClientReader:
         me_mpo = self.me_mpo_address
         opp_mpo = self.opp_mpo_address
         is_awaiting_choice = False
+        is_animating = False
+        is_my_turn = True
         mulligan_done = True
         is_retired = False
         is_first = True
@@ -973,6 +1186,9 @@ class DualClientReader:
             retire_flag = ins.read_bool_field(bm, "<IsPlayerRetire>k__BackingField")
             if retire_flag is not None:
                 is_retired = retire_flag
+            turn_end_flag = ins.read_bool_field(bm, "<IsTurnEnd>k__BackingField")
+            if turn_end_flag is True:
+                is_my_turn = False
             first_flag = ins.read_bool_field(bm, "IsFirst")
             if first_flag is not None:
                 is_first = first_flag
@@ -987,14 +1203,27 @@ class DualClientReader:
                     )
                     if selecting:
                         is_awaiting_choice = True
+                    now_turn_end = ins.read_bool_field(
+                        pview, "<IsNowTurnEnd>k__BackingField"
+                    )
+                    if now_turn_end is True:
+                        is_my_turn = False
+                    if ins.read_ptr_field(pview, "<CardMoveEffect>k__BackingField") or ins.read_bool_field(
+                        pview, "<IsEvolutionVfx>k__BackingField"
+                    ):
+                        is_animating = True
                 if not me_mpo:
-                    cand = ins.read_ptr_field(bm, "BattlePlayerState")
-                    if cand and ins.instance_of(cand, "BattleStatePlayerMpo"):
-                        me_mpo = cand
+                    for fname in ("BattlePlayerState", "BattlePlayer"):
+                        cand = ins.read_ptr_field(bm, fname)
+                        if cand and ins.instance_of(cand, "BattleStatePlayerMpo"):
+                            me_mpo = cand
+                            break
                 if not opp_mpo:
-                    cand = ins.read_ptr_field(bm, "BattleEnemyState")
-                    if cand and ins.instance_of(cand, "BattleStatePlayerMpo"):
-                        opp_mpo = cand
+                    for fname in ("BattleEnemyState", "BattleEnemy"):
+                        cand = ins.read_ptr_field(bm, fname)
+                        if cand and ins.instance_of(cand, "BattleStatePlayerMpo"):
+                            opp_mpo = cand
+                            break
 
         if not me_mpo or not ins.instance_of(me_mpo, "BattleStatePlayerMpo"):
             return None
@@ -1010,10 +1239,12 @@ class DualClientReader:
         else:
             opp_snap = RawPlayerSnapshot()
 
-        if is_retired:
+        if is_retired or me_snap.hp <= 0 or opp_snap.hp <= 0:
             phase = "ended"
         elif not mulligan_done or not me_snap.is_end_mulligan:
             phase = "mulligan"
+        elif not is_my_turn:
+            phase = "opponent"
         else:
             phase = "main"
 
@@ -1025,11 +1256,12 @@ class DualClientReader:
             turn=max(0, int(turn)),
             first=0 if first_side else 1,
             phase=phase,
-            is_my_turn=True,
+            is_my_turn=is_my_turn,
             is_awaiting_choice=is_awaiting_choice,
             me=me_snap,
             opp=opp_snap,
             process_identity=self.backend.process_identity(),
+            is_animating=is_animating,
         )
 
     def _read_mpo_player(
@@ -1170,17 +1402,31 @@ class DualClientReader:
         if played_ids is None or destroyed_ids is None:
             return None
 
+        raw_hp = ins.read_i32_field(mpo_addr, "<Life>k__BackingField")
+        raw_max_hp = ins.read_i32_field(mpo_addr, "<MaxLife>k__BackingField")
+        raw_ep = ins.read_i32_field(mpo_addr, "<EP>k__BackingField")
+        raw_max_ep = ins.read_i32_field(mpo_addr, "<MaxEP>k__BackingField")
+        raw_sep = ins.read_i32_field(mpo_addr, "<SEP>k__BackingField")
+        raw_max_sep = ins.read_i32_field(mpo_addr, "<MaxSEP>k__BackingField")
+        valid_played = [c for c in played_ids if _MIN_CARD_ID <= c <= _MAX_CARD_ID]
+        valid_destroyed = [c for c in destroyed_ids if _MIN_CARD_ID <= c <= _MAX_CARD_ID]
+        raw_cls = ins.read_i32_field(mpo_addr, "_classId")
+        inferred_cls = (
+            int(raw_cls)
+            if raw_cls is not None and 1 <= int(raw_cls) <= 7
+            else self._infer_class_id_from_cards(visible_hand, field_cards, valid_played)
+        )
+
         return RawPlayerSnapshot(
-            hp=int(ins.read_i32_field(mpo_addr, "<Life>k__BackingField") or 20),
-            max_hp=int(ins.read_i32_field(mpo_addr, "<MaxLife>k__BackingField") or 20),
+            class_id=inferred_cls,
+            hp=int(raw_hp) if raw_hp is not None else 20,
+            max_hp=int(raw_max_hp) if raw_max_hp is not None else 20,
             pp=int(ins.read_i32_field(mpo_addr, "<PP>k__BackingField") or 0),
             max_pp=int(ins.read_i32_field(mpo_addr, "<MaxPP>k__BackingField") or 0),
-            evo=int(ins.read_i32_field(mpo_addr, "<EP>k__BackingField") or 0),
-            max_evo=int(ins.read_i32_field(mpo_addr, "<MaxEP>k__BackingField") or 2),
-            super_evo=int(ins.read_i32_field(mpo_addr, "<SEP>k__BackingField") or 0),
-            max_super_evo=int(
-                ins.read_i32_field(mpo_addr, "<MaxSEP>k__BackingField") or 2
-            ),
+            evo=int(raw_ep) if raw_ep is not None else 0,
+            max_evo=int(raw_max_ep) if raw_max_ep is not None else 2,
+            super_evo=int(raw_sep) if raw_sep is not None else 0,
+            max_super_evo=int(raw_max_sep) if raw_max_sep is not None else 2,
             extra_pp=int(ins.read_i32_field(mpo_addr, "<ExtraPP>k__BackingField") or 0),
             extra_pp_state=int(
                 ins.read_i32_field(mpo_addr, "<ExtraPPState>k__BackingField") or 0
@@ -1219,8 +1465,6 @@ class DualClientReader:
             hand_hidden=hidden_count,
             hand=visible_hand,
             field=field_cards,
-            played_card_ids=[c for c in played_ids if _MIN_CARD_ID <= c <= _MAX_CARD_ID],
-            destroyed_card_ids=[
-                c for c in destroyed_ids if _MIN_CARD_ID <= c <= _MAX_CARD_ID
-            ],
+            played_card_ids=valid_played,
+            destroyed_card_ids=valid_destroyed,
         )
