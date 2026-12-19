@@ -17,10 +17,12 @@ from urllib.parse import urlparse
 import uuid
 
 from svwb_ai import swb_core
+from svwb_ai.actuator.executor import ActuatorController
 from svwb_ai.brain.router import BrainDecision, BrainRouter, action_to_chinese
 from svwb_ai.cards.master_sync import CardNormalizer
 from svwb_ai.decks import DeckRegistry, DeckSpec, decode_any_deckcode
 from svwb_ai.decks.registry import CLASS_NAMES_CN
+from svwb_ai.observer.ledger import MatchLedger
 from svwb_ai.rl import ensure_bundle_loaded
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -50,6 +52,8 @@ class WorkbenchState:
         router: BrainRouter | None = None,
         registry: DeckRegistry | None = None,
         normalizer: CardNormalizer | None = None,
+        actuator: ActuatorController | None = None,
+        ledger: MatchLedger | None = None,
     ) -> None:
         ensure_bundle_loaded()
         self._norm = normalizer or CardNormalizer.default()
@@ -57,6 +61,40 @@ class WorkbenchState:
         self._router = router or BrainRouter(registry=self._reg, normalizer=self._norm)
         self._lock = threading.Lock()
         self._matches: dict[str, MatchSession] = {}
+        self._actuator = actuator or ActuatorController()
+        self._ledger = ledger or MatchLedger(normalizer=self._norm)
+
+    def attach_ledger(self, ledger: MatchLedger) -> None:
+        with self._lock:
+            self._ledger = ledger
+
+    def get_actuator_status(self) -> dict[str, Any]:
+        with self._lock:
+            return self._actuator.status_dict(self._ledger)
+
+    def configure_actuator(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._actuator.update_config(
+                risk_acknowledged=payload.get("risk_acknowledged"),
+                max_games=payload.get("max_games"),
+                max_losses=payload.get("max_losses"),
+                skip_reward_overlay=payload.get("skip_reward_overlay"),
+            )
+            if "enabled" in payload:
+                want_enable = bool(payload["enabled"])
+                if want_enable:
+                    ok, msg = self._actuator.enable(
+                        self._ledger,
+                        risk_acknowledged=payload.get("risk_acknowledged"),
+                    )
+                    if not ok:
+                        raise ValueError(msg)
+                else:
+                    self._actuator.disable("总控台手动关闭")
+            return {
+                "ok": True,
+                "actuator": self._actuator.status_dict(self._ledger),
+            }
 
     def _deck_lookup(self) -> dict[str, DeckSpec]:
         by_id: dict[str, DeckSpec] = {}
@@ -190,6 +228,7 @@ class WorkbenchState:
             "available_models": self._router.available_models(),
             "classes": {str(k): v for k, v in CLASS_NAMES_CN.items() if k >= 1},
             "active_matches": active_matches,
+            "actuator": self.get_actuator_status(),
         }
 
     def import_deck(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -484,6 +523,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/status":
                 self._send_json(HTTPStatus.OK, state.get_status())
                 return
+            if path == "/api/actuator/status":
+                self._send_json(HTTPStatus.OK, {"ok": True, **state.get_actuator_status()})
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知路由：{path}"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -499,6 +541,8 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     res = state.ai_analyze(payload)
                 elif path == "/api/match/step":
                     res = state.step_match(payload)
+                elif path in ("/api/actuator/config", "/api/actuator/toggle"):
+                    res = state.configure_actuator(payload)
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知路由：{path}"})
                     return

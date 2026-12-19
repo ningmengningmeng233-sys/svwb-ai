@@ -4,6 +4,7 @@
     customMyDeckCode: null,
     lastAdvice: null,
     busy: false,
+    actuatorEnabled: false,
   };
 
   const el = (id) => document.getElementById(id);
@@ -275,6 +276,52 @@
     }
   }
 
+  function renderActuator(act) {
+    if (!act) return;
+    state.actuatorEnabled = Boolean(act.is_enabled);
+    el("actuatorRiskAck").checked = Boolean(act.risk_acknowledged);
+    el("actuatorMaxGames").value = String(act.max_games ?? 20);
+    el("actuatorMaxLosses").value = String(act.max_losses ?? 3);
+    el("actuatorSkipReward").checked = Boolean(act.skip_reward_overlay);
+
+    const badge = el("actuatorStatusBadge");
+    const toggleBtn = el("btnToggleActuator");
+    if (act.mid_match_degraded) {
+      badge.textContent = "中途接入锁定";
+      toggleBtn.textContent = "中途接入已锁定";
+      toggleBtn.disabled = true;
+    } else if (act.is_enabled) {
+      badge.textContent = act.is_paused ? "已暂停 (F11)" : "自动代打中";
+      toggleBtn.textContent = "关闭自动代打";
+      toggleBtn.disabled = false;
+    } else {
+      badge.textContent = "只读参谋";
+      toggleBtn.textContent = "开启自动代打";
+      toggleBtn.disabled = !el("actuatorRiskAck").checked;
+    }
+    el("actuatorLockMsg").textContent = act.lock_reason || `已对局 ${act.games_played ?? 0} 局 · 连败 ${act.losses_streak ?? 0} 局`;
+  }
+
+  async function saveActuatorConfig(wantEnabled = null) {
+    const payload = {
+      risk_acknowledged: el("actuatorRiskAck").checked,
+      max_games: Number(el("actuatorMaxGames").value || 20),
+      max_losses: Number(el("actuatorMaxLosses").value || 3),
+      skip_reward_overlay: el("actuatorSkipReward").checked,
+    };
+    if (wantEnabled !== null) {
+      payload.enabled = Boolean(wantEnabled);
+    }
+    try {
+      const res = await api("/api/actuator/config", "POST", payload);
+      renderActuator(res.actuator);
+    } catch (err) {
+      el("actuatorLockMsg").textContent = err.message;
+      const st = await api("/api/actuator/status").catch(() => null);
+      if (st) renderActuator(st);
+    }
+  }
+
   async function initStatus() {
     const status = await api("/api/status");
     const mySel = el("myDeckSelect");
@@ -307,6 +354,7 @@
 
     fillSelect(mySel, "dragon_ramp");
     fillSelect(oppSel, "sword_midrange");
+    renderActuator(status.actuator);
   }
 
   el("btnToggleImport").addEventListener("click", () => {
@@ -353,6 +401,13 @@
       stepAction(state.lastAdvice.recommended_action);
     }
   });
+  el("actuatorRiskAck").addEventListener("change", () => {
+    if (!state.actuatorEnabled) {
+      el("btnToggleActuator").disabled = !el("actuatorRiskAck").checked;
+    }
+  });
+  el("btnSaveActuatorCfg").addEventListener("click", () => saveActuatorConfig(null));
+  el("btnToggleActuator").addEventListener("click", () => saveActuatorConfig(!state.actuatorEnabled));
 
   initStatus().catch((err) => {
     el("phaseBanner").textContent = `初始化失败：${err.message}`;

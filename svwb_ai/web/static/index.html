@@ -166,6 +166,39 @@
 
       <div class="panel-card">
         <div class="panel-header">
+          <h2>自动代打总控台（默认关闭）</h2>
+          <span id="actuatorStatusBadge" class="model-badge">只读参谋</span>
+        </div>
+        <div class="risk-alert">
+          ⚠️ <strong>小号风控提示：</strong>自动代打仅建议用于小号娱乐与测试，主号请保持只读参谋模式。运行中按 <b>F12</b> 可 50ms 急停，按 <b>F11</b> 暂停，真人移鼠 &gt;80px 自动礼让 3 秒。
+        </div>
+        <label class="ack-row">
+          <input id="actuatorRiskAck" type="checkbox" />
+          <span>我已阅读风险提示，确认仅在小号环境开启自动代打</span>
+        </label>
+        <div class="actuator-cfg-grid">
+          <label class="ctrl-group">
+            <span>最大对局数</span>
+            <input id="actuatorMaxGames" type="number" min="1" max="200" value="20" />
+          </label>
+          <label class="ctrl-group">
+            <span>连败停机阈值</span>
+            <input id="actuatorMaxLosses" type="number" min="1" max="50" value="3" />
+          </label>
+        </div>
+        <label class="ack-row">
+          <input id="actuatorSkipReward" type="checkbox" />
+          <span>连排跳过常规奖励遮罩</span>
+        </label>
+        <div class="actuator-actions">
+          <button id="btnSaveActuatorCfg" class="btn btn-secondary btn-sm" type="button">保存阈值</button>
+          <button id="btnToggleActuator" class="btn btn-warn btn-sm" type="button" disabled>开启自动代打</button>
+        </div>
+        <p id="actuatorLockMsg" class="muted actuator-lock-msg">默认关闭（只读参谋模式）</p>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
           <h2>对局流水日志</h2>
         </div>
         <div id="matchLogs" class="match-logs"></div>

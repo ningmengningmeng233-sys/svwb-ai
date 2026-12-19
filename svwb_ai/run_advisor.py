@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import logging
 import threading
 import time
 
 from svwb_ai import swb_core
+from svwb_ai.actuator.executor import ActuatorController
 from svwb_ai.brain.router import BrainRouter
 from svwb_ai.observer.il2cpp_readonly import DualClientReader
 from svwb_ai.observer.ledger import MatchLedger
 from svwb_ai.overlay.advisor_window import ShadowAdvisorOverlay
 from svwb_ai.overlay.view_model import AdvisorViewModel
 from svwb_ai.rl import ensure_bundle_loaded
-from svwb_ai.web.server import create_workbench_server
+from svwb_ai.web.server import WorkbenchState, create_workbench_server
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,9 +43,12 @@ def run_advisor_loop(
     poll_ms: int = 120,
     once: bool = False,
 ) -> None:
-    """同时拉起本地试炼台与影子参谋悬浮窗主循环。"""
+    """同时拉起本地试炼台、影子参谋悬浮窗与闭环自动出牌控制器（默认关闭）。"""
     ensure_bundle_loaded()
-    server = create_workbench_server(host=host, port=port)
+    ledger = MatchLedger()
+    actuator = ActuatorController()
+    wb_state = WorkbenchState(ledger=ledger, actuator=actuator)
+    server = create_workbench_server(host=host, port=port, state=wb_state)
     actual_host, actual_port = server.server_address
     srv_thread = threading.Thread(
         target=server.serve_forever,
@@ -61,16 +66,22 @@ def run_advisor_loop(
         except KeyboardInterrupt:
             pass
         finally:
+            actuator.close()
             server.shutdown()
             server.server_close()
         return
 
     reader = DualClientReader()
-    ledger = MatchLedger()
     router = BrainRouter()
     view_model = AdvisorViewModel()
     overlay = ShadowAdvisorOverlay(view_model=view_model, headless=headless)
     sleep_sec = max(0.02, float(poll_ms) / 1000.0)
+
+    def _poll_latest_snap():
+        nxt = reader.read_frame()
+        if nxt is None:
+            return None
+        return ledger.ingest_frame(nxt)
 
     try:
         while True:
@@ -78,7 +89,9 @@ def run_advisor_loop(
             if frame is None:
                 state = view_model.update_from_snapshot(None, None)
             else:
-                snap = ledger.ingest(frame)
+                snap = ledger.ingest_frame(frame)
+                if snap.mid_match_degraded and actuator.is_enabled:
+                    actuator.disable("检测到中途接入降级态，自动锁定只读参谋")
                 decision = None
                 if snap.live_spec_dict and not snap.desync_need_cancel:
                     try:
@@ -88,7 +101,9 @@ def run_advisor_loop(
                         my_class = int(me_spec.get("class_id", 0))
                         opp_class = int(opp_spec.get("class_id", 0))
                         my_deck = list(ledger._raw_deck_list)
-                        opp_rev = {int(c): 1 for c in (opp_spec.get("revealed") or [])}
+                        opp_rev = dict(
+                            Counter(int(c) for c in (opp_spec.get("revealed") or []))
+                        )
                         decision = router.decide(
                             game,
                             my_deck_cards=my_deck,
@@ -99,6 +114,16 @@ def run_advisor_loop(
                     except Exception as exc:  # pragma: no cover - 实机异常容错
                         _LOGGER.debug("实时推演跳过本帧：%s", exc)
                 state = view_model.update_from_snapshot(snap, decision)
+                if actuator.is_enabled and not headless:
+                    if snap.desync_need_cancel:
+                        actuator.mouse.right_click_cancel()
+                    elif decision is not None and snap.phase in ("mulligan", "main"):
+                        actuator.execute_single_action_closed_loop(
+                            decision.recommended_action,
+                            snap,
+                            _poll_latest_snap,
+                            lifecycle=snap.phase,
+                        )
 
             overlay.render(state)
             if once:
@@ -107,6 +132,7 @@ def run_advisor_loop(
     except KeyboardInterrupt:
         pass
     finally:
+        actuator.close()
         overlay.close()
         server.shutdown()
         server.server_close()
