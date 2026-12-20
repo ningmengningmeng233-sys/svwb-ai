@@ -452,6 +452,10 @@ class BrainRouter:
         if model_id is None:
             return "heuristic_teacher_fallback", None
 
+        # 实测未能净胜纯搜索老师的模型（eval_report passed=False）不挂网，直接用已证实更强的纯搜索
+        if model_id not in self._engines and self._model_gate_failed(model_id):
+            return model_id, None
+
         if model_id in self._net_servers:
             return model_id, self._net_servers[model_id]
 
@@ -514,6 +518,15 @@ class BrainRouter:
         if legal_count >= 16:
             return 8, 14, True
         return 10, 20, True
+
+    def _model_gate_failed(self, model_id: str) -> bool:
+        rep_path = self._models_dir / model_id / "eval_report.json"
+        if not rep_path.is_file():
+            return False
+        try:
+            return json.loads(rep_path.read_text(encoding="utf-8")).get("passed") is False
+        except Exception:
+            return False
 
     def _model_net_blend(self, routed_model: str) -> tuple[float, int]:
         """按 eval_report.json 实测门禁状态自适应校准神经网络融合权重，防过自信估值拖累搜索。"""
