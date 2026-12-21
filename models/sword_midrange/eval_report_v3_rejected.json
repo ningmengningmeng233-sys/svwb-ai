@@ -1,0 +1,35 @@
+{
+  "deck_id": "sword_midrange",
+  "passed": false,
+  "legality_errors": 0,
+  "legality_games": 1000,
+  "lethal_pass_rate": 1.0,
+  "lethal_solved": 100,
+  "lethal_total": 100,
+  "tactical_top1": 0.55,
+  "tactical_q_regret": 0.026671228720806538,
+  "tactical_total": 40,
+  "candidate_winrate": 0.325,
+  "baseline_winrate": 0.5,
+  "winrate_delta": -0.175,
+  "crn_games": 40,
+  "latency_ms_p95": 7.446599850072742,
+  "details": {
+    "raw_policy_lethal_rate": 0.88,
+    "eval_opponent": "heuristic_teacher",
+    "stage_b_vs_stage_a_winrate": 0.65,
+    "stage_b_vs_stage_a_delta": -0.125,
+    "training_spec": {
+      "distill_games": 600,
+      "sparring_games": 320,
+      "distill_epochs": 8,
+      "ppo_updates": 50,
+      "num_envs": 1024,
+      "rollout_steps": 64,
+      "d_model": 256,
+      "n_layers": 4,
+      "nhead": 8,
+      "gpu": "Tesla T4"
+    }
+  }
+}
