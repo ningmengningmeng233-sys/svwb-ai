@@ -1,26 +1,26 @@
 {
   "deck_id": "dragon_ramp",
-  "passed": false,
+  "passed": true,
   "legality_errors": 0,
   "legality_games": 1000,
   "lethal_pass_rate": 1.0,
   "lethal_solved": 100,
   "lethal_total": 100,
-  "tactical_top1": 0.5,
-  "tactical_q_regret": 0.06939387544989586,
+  "tactical_top1": 0.625,
+  "tactical_q_regret": 0.04193165065371431,
   "tactical_total": 40,
-  "candidate_winrate": 0.25,
-  "baseline_winrate": 0.75,
-  "winrate_delta": -0.25,
+  "candidate_winrate": 0.3,
+  "baseline_winrate": 0.225,
+  "winrate_delta": 0.07499999999999998,
   "crn_games": 40,
-  "latency_ms_p95": 4.904556050860264,
+  "latency_ms_p95": 4.741768050644168,
   "details": {
-    "raw_policy_lethal_rate": 0.41,
+    "raw_policy_lethal_rate": 0.9,
     "eval_opponent": "heuristic_teacher",
-    "stage_b_vs_stage_a_winrate": 0.625,
-    "stage_b_vs_stage_a_delta": 0.275,
+    "stage_b_vs_stage_a_winrate": 0.65,
+    "stage_b_vs_stage_a_delta": 0.22500000000000003,
     "training_spec": {
-      "distill_games": 240,
+      "distill_games": 600,
       "sparring_games": 320,
       "distill_epochs": 8,
       "ppo_updates": 50,
@@ -30,8 +30,6 @@
       "n_layers": 4,
       "nhead": 8,
       "gpu": "Tesla T4"
-    },
-    "symmetric_pure_teacher_same_deck_wr": 0.375,
-    "symmetric_true_net_delta": -0.125
+    }
   }
 }
