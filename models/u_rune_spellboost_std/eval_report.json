@@ -1,0 +1,38 @@
+{
+  "deck_id": "u_rune_spellboost_std",
+  "passed": true,
+  "legality_errors": 0,
+  "legality_games": 1000,
+  "lethal_pass_rate": 1.0,
+  "lethal_solved": 100,
+  "lethal_total": 100,
+  "tactical_top1": 0.6333333333333333,
+  "tactical_q_regret": 0.04435479006109138,
+  "tactical_total": 120,
+  "candidate_winrate": 0.275,
+  "baseline_winrate": 0.15,
+  "winrate_delta": 0.12500000000000003,
+  "crn_games": 40,
+  "latency_ms_p95": 4.7021768004924525,
+  "details": {
+    "raw_policy_lethal_rate": 0.4,
+    "eval_opponent": "heuristic_teacher",
+    "selected_stage": "stage_a",
+    "stage_b_vs_stage_a_winrate": 0.325,
+    "stage_b_vs_stage_a_delta": 0.0,
+    "crn_net_alpha": 0.35,
+    "crn_net_prior_k": 0,
+    "training_spec": {
+      "distill_games": 600,
+      "sparring_games": 320,
+      "distill_epochs": 8,
+      "ppo_updates": 50,
+      "num_envs": 1024,
+      "rollout_steps": 64,
+      "d_model": 256,
+      "n_layers": 4,
+      "nhead": 8,
+      "gpu": "NVIDIA L4"
+    }
+  }
+}
