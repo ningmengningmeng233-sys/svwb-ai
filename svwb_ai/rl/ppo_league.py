@@ -56,9 +56,11 @@ class PPOConfig:
     clip_eps: float = 0.2
     vf_coef: float = 0.5
     ent_coef: float = 0.01
-    kl_coef: float = 0.03
+    kl_coef: float = 0.06
+    val_anchor_coef: float = 0.25
+    opp_vf_coef: float = 0.5
     pfsp_gamma: float = 2.0
-    self_play_prob: float = 0.2
+    self_play_prob: float = 0.25
     threads: int = 8
     seed: int = 2026
     amp: bool = True
@@ -216,6 +218,9 @@ def run_stage_b_ppo_league(
         env_val: list[list[float]] = [[] for _ in range(n_envs)]
         env_rew: list[list[float]] = [[] for _ in range(n_envs)]
         env_done: list[list[bool]] = [[] for _ in range(n_envs)]
+        env_opp_obs: list[list[np.ndarray]] = [[] for _ in range(n_envs)]
+        opp_done_obs: list[np.ndarray] = []
+        opp_done_ret: list[float] = []
         last_idx_per_env = [-1] * n_envs
 
         for _step in range(max(1, int(cfg.rollout_steps))):
@@ -270,22 +275,36 @@ def run_stage_b_ppo_league(
                     o_out = sparring_net(o_obs_t, action_mask=o_mask_t, oracle_obs=None)
                     o_dist = Categorical(logits=o_out["logits"].float())
                     act_buf[o_idx] = o_dist.sample().cpu().numpy()
+                    for ei in o_idx:
+                        env_opp_obs[int(ei)].append(obs_2d[int(ei)].copy())
 
             batch_env.step_rl_into(act_buf, obs_buf, oracle_buf, mask_buf, rew_buf, done_buf, dp_buf, anti_loop=True)
 
-            # Review Focus #1：严格用 prev_dp 归属终局奖励
+            # Review Focus #1：严格用 prev_dp 归属终局奖励，并按 [-0.5, 0.5] 刻度对齐 value_head 与 Rust Heuristic
             seat0_r, seat1_r = attribute_step_rewards(prev_dp, rew_buf, done_buf)
             done_indices = np.flatnonzero(done_buf != 0)
             for ei in done_indices:
                 ei_i = int(ei)
-                r_learner = float(seat0_r[ei_i] if learner_seats[ei_i] == 0 else seat1_r[ei_i])
+                raw_r_learner = float(seat0_r[ei_i] if learner_seats[ei_i] == 0 else seat1_r[ei_i])
+                r_learner = 0.5 * raw_r_learner
                 prev_tid = last_idx_per_env[ei_i]
                 if prev_tid >= 0:
                     env_rew[ei_i][prev_tid] += r_learner
                     env_done[ei_i][prev_tid] = True
                 last_idx_per_env[ei_i] = -1
-                if r_learner != 0.0:
-                    pfsp.update(int(opp_indices[ei_i]), 1.0 if r_learner > 0.0 else 0.0)
+                if env_opp_obs[ei_i]:
+                    # 零和双视角对称估值监督：serve.rs 在我方回合末翻转为对手视角估值并取反，
+                    # 必须让 value_head 在对手视角看到精确的 -r_learner 折扣回报，消除单边过乐观塌缩。
+                    r_opp = -r_learner
+                    opp_seq = env_opp_obs[ei_i]
+                    seq_len = len(opp_seq)
+                    for idx_o, o_arr in enumerate(opp_seq):
+                        disc = (cfg.gamma ** (seq_len - 1 - idx_o)) * r_opp
+                        opp_done_obs.append(o_arr)
+                        opp_done_ret.append(float(np.clip(disc, -0.5, 0.5)))
+                    env_opp_obs[ei_i].clear()
+                if raw_r_learner != 0.0:
+                    pfsp.update(int(opp_indices[ei_i]), 1.0 if raw_r_learner > 0.0 else 0.0)
 
         # 对尚未完局的环境计算 rollout 末态 Oracle Critic bootstrap 值，再按单环境独立计算 GAE
         bootstrap_vals = np.zeros(n_envs, dtype=np.float32)
@@ -346,6 +365,9 @@ def run_stage_b_ppo_league(
         if t_adv.numel() > 1:
             t_adv = (t_adv - t_adv.mean()) / torch.clamp(t_adv.std(), min=1e-6)
         t_ret = torch.from_numpy(np.concatenate(flat_ret, axis=0))
+        t_opp_obs = torch.from_numpy(np.stack(opp_done_obs, axis=0)) if opp_done_obs else None
+        t_opp_ret = torch.tensor(opp_done_ret, dtype=torch.float32) if opp_done_ret else None
+        n_opp_samples = t_opp_obs.shape[0] if t_opp_obs is not None else 0
 
         n_samples = t_obs.shape[0]
         mb_size = max(1, min(int(cfg.minibatch_size), n_samples))
@@ -385,14 +407,42 @@ def run_stage_b_ppo_league(
                     )
 
                     kl_loss = logits.new_zeros(())
-                    if cfg.kl_coef > 0.0:
+                    val_anchor_loss = logits.new_zeros(())
+                    if cfg.kl_coef > 0.0 or cfg.val_anchor_coef > 0.0:
                         with torch.no_grad():
-                            ref_logits = anchor_net(mb_obs, action_mask=mb_mask)["logits"].float()
+                            ref_out = anchor_net(mb_obs, action_mask=mb_mask)
+                            ref_logits = ref_out["logits"].float()
                             ref_probs = F.softmax(ref_logits, dim=-1)
-                        cur_logp = F.log_softmax(logits, dim=-1)
-                        kl_loss = (ref_probs * (torch.log(torch.clamp(ref_probs, min=1e-8)) - cur_logp)).sum(dim=-1).mean()
+                            ref_val = ref_out["value"].float()
+                        if cfg.kl_coef > 0.0:
+                            cur_logp = F.log_softmax(logits, dim=-1)
+                            kl_loss = (
+                                ref_probs * (torch.log(torch.clamp(ref_probs, min=1e-8)) - cur_logp)
+                            ).sum(dim=-1).mean()
+                        if cfg.val_anchor_coef > 0.0:
+                            val_anchor_loss = F.mse_loss(out["value"].float(), ref_val)
 
-                    loss = policy_loss + cfg.vf_coef * v_loss - cfg.ent_coef * entropy + cfg.kl_coef * kl_loss
+                    opp_v_loss = logits.new_zeros(())
+                    if cfg.opp_vf_coef > 0.0 and t_opp_obs is not None and t_opp_ret is not None and n_opp_samples > 0:
+                        o_take = min(mb_obs.shape[0], n_opp_samples)
+                        o_sel = torch.randint(0, n_opp_samples, (o_take,))
+                        mb_opp_obs = t_opp_obs[o_sel].to(dev)
+                        mb_opp_ret = t_opp_ret[o_sel].to(dev)
+                        opp_val_pred = learner(mb_opp_obs, action_mask=None, oracle_obs=None)["value"].float()
+                        with torch.no_grad():
+                            opp_ref_val = anchor_net(mb_opp_obs, action_mask=None, oracle_obs=None)["value"].float()
+                        # 将真实终局零和回报与 Stage-A 教师校准值 50/50 融合，稳定对手视角零和估值
+                        opp_target = 0.5 * mb_opp_ret + 0.5 * opp_ref_val
+                        opp_v_loss = F.mse_loss(opp_val_pred, opp_target)
+
+                    loss = (
+                        policy_loss
+                        + cfg.vf_coef * v_loss
+                        + cfg.opp_vf_coef * opp_v_loss
+                        + cfg.val_anchor_coef * val_anchor_loss
+                        - cfg.ent_coef * entropy
+                        + cfg.kl_coef * kl_loss
+                    )
 
                 optimizer.zero_grad(set_to_none=True)
                 if use_fp16:
@@ -410,9 +460,19 @@ def run_stage_b_ppo_league(
         if upd == 0 or (upd + 1) % 5 == 0 or (upd + 1) == total_u:
             elapsed_s = time.perf_counter() - t_ppo_start
             mean_wr = float(pfsp.win_rates.mean()) if pfsp.win_rates.size else 0.5
+            learner.eval()
+            with torch.no_grad():
+                v_my_probe = learner(t_obs[: min(512, n_samples)].to(dev))["value"].float()
+                v_my_m, v_my_s = float(v_my_probe.mean()), float(v_my_probe.std())
+                if t_opp_obs is not None and n_opp_samples > 0:
+                    v_opp_probe = learner(t_opp_obs[: min(512, n_opp_samples)].to(dev))["value"].float()
+                    v_opp_m, v_opp_s = float(v_opp_probe.mean()), float(v_opp_probe.std())
+                else:
+                    v_opp_m, v_opp_s = 0.0, 0.0
             print(
-                f"[PPO {deck_id}] upd {upd + 1}/{total_u} samples={n_samples} "
-                f"pfsp_wr={mean_wr:.3f} amp={amp_label} elapsed={elapsed_s:.1f}s",
+                f"[PPO {deck_id}] upd {upd + 1}/{total_u} samples={n_samples} opp_v={n_opp_samples} "
+                f"pfsp_wr={mean_wr:.3f} v_my={v_my_m:+.3f}±{v_my_s:.3f} v_opp={v_opp_m:+.3f}±{v_opp_s:.3f} "
+                f"amp={amp_label} elapsed={elapsed_s:.1f}s",
                 flush=True,
             )
 
@@ -456,6 +516,7 @@ def run_stage_b_ppo_league(
                     anti_loop=True,
                 )
                 last_idx_per_env[ei_i] = -1
+                env_opp_obs[ei_i].clear()
 
     learner.save_checkpoint(
         best_ckpt_path,

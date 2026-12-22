@@ -33,6 +33,8 @@ class GateConfig:
     crn_teacher_worlds: int = 4
     crn_teacher_beam: int = 12
     crn_teacher_reply: bool = True
+    crn_net_alpha: float = 0.35
+    crn_net_prior_k: int = 0
     min_winrate_gain: float = 0.0
     max_inference_ms: float = 600.0
     require_winrate_gain: bool = True
@@ -263,6 +265,8 @@ def _evaluate_vs_teacher_crn(
     worlds: int = 4,
     beam: int = 12,
     reply: bool = True,
+    alpha: float = 0.35,
+    prior_k: int = 0,
 ) -> tuple[float, float, float, int]:
     """真·CRN 门禁：Candidate(Net+Teacher) vs 纯启发式 Teacher 同种子同卡组先后手实打。"""
     from concurrent.futures import ThreadPoolExecutor
@@ -281,7 +285,7 @@ def _evaluate_vs_teacher_crn(
             _idx, (d0, c0, d1, c1, g_seed, my_seat) = idx_spec
             t_cand = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 11)
             if use_net:
-                t_cand.set_net(srv, alpha=0.5, prior_k=6)
+                t_cand.set_net(srv, alpha=float(alpha), prior_k=int(prior_k))
             t_base = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 29)
             g = swb_core.new_game(d0, c0, d1, c1, g_seed, 0)
             for _ in range(320):
@@ -321,6 +325,8 @@ def _evaluate_crn_gate(
     teacher_worlds: int = 4,
     teacher_beam: int = 12,
     teacher_reply: bool = True,
+    net_alpha: float = 0.35,
+    net_prior_k: int = 0,
 ) -> tuple[float, float, float, int, str]:
     """Gate 4：固定 (meta_deck_i, seed_i) × 先后手 CRN 配对擂台。"""
     if baseline is None and vs_teacher:
@@ -334,6 +340,8 @@ def _evaluate_crn_gate(
             worlds=teacher_worlds,
             beam=teacher_beam,
             reply=teacher_reply,
+            alpha=net_alpha,
+            prior_k=net_prior_k,
         )
         return c_wr, b_wr, delta, total, "heuristic_teacher"
 
@@ -431,6 +439,8 @@ def evaluate_five_gates(
         teacher_worlds=cfg.crn_teacher_worlds,
         teacher_beam=cfg.crn_teacher_beam,
         teacher_reply=cfg.crn_teacher_reply,
+        net_alpha=cfg.crn_net_alpha,
+        net_prior_k=cfg.crn_net_prior_k,
     )
 
     # Gate 5: 推理延迟门禁（单步前向 P95）

@@ -264,7 +264,7 @@ def run_remote_training(
         if best_onnx.is_file() and best_onnx.resolve() != final_onnx.resolve():
             shutil.copy2(best_onnx, final_onnx)
 
-        # Stage C-1: 真·强对手门禁（Candidate Net+Teacher vs 纯启发式 Teacher）
+        # Stage C-1: 真·强对手门禁（Candidate Net+Teacher vs 纯启发式 Teacher，不粗暴截断根节点）
         gate_cfg = GateConfig(
             legality_games=p["legality_games"],
             crn_pairs=c_pairs,
@@ -272,6 +272,8 @@ def run_remote_training(
             crn_teacher_worlds=int(crn_worlds),
             crn_teacher_beam=int(crn_beam),
             crn_teacher_reply=True,
+            crn_net_alpha=0.35,
+            crn_net_prior_k=0,
             threads=min(12, n_threads),
         )
         report = evaluate_five_gates(
@@ -297,8 +299,37 @@ def run_remote_training(
             baseline_ckpt=stage_a_pt,
             cfg=ab_cfg,
         )
+        selected_stage = "stage_b"
+        # 若 Stage B 未能过关或不如 Stage A，自动对 Stage A 跑同标准门禁并择优晋级，绝不丢弃更强的蒸馏版
+        if (not report.passed) or ab_report.winrate_delta < 0.0:
+            stage_a_report = evaluate_five_gates(
+                deck_id=deck_id,
+                candidate_ckpt=stage_a_pt,
+                baseline_ckpt=None,
+                cfg=gate_cfg,
+            )
+            print(
+                f"[remote_worker] Compare Stage A vs Stage B for {deck_id}: "
+                f"stage_a_delta={stage_a_report.winrate_delta:+.1%} (passed={stage_a_report.passed}) "
+                f"vs stage_b_delta={report.winrate_delta:+.1%} (passed={report.passed})",
+                flush=True,
+            )
+            if (stage_a_report.passed and not report.passed) or (
+                stage_a_report.passed == report.passed
+                and stage_a_report.winrate_delta > report.winrate_delta
+            ):
+                from svwb_ai.rl.model import EntityActionNet
+
+                shutil.copy2(stage_a_pt, final_pt)
+                EntityActionNet.from_checkpoint(final_pt, device="cpu").export_onnx(final_onnx)
+                report = stage_a_report
+                selected_stage = "stage_a"
+
+        report.details["selected_stage"] = selected_stage
         report.details["stage_b_vs_stage_a_winrate"] = float(ab_report.candidate_winrate)
         report.details["stage_b_vs_stage_a_delta"] = float(ab_report.winrate_delta)
+        report.details["crn_net_alpha"] = gate_cfg.crn_net_alpha
+        report.details["crn_net_prior_k"] = gate_cfg.crn_net_prior_k
         report.details["training_spec"] = {
             "distill_games": d_games,
             "sparring_games": s_games,

@@ -529,15 +529,22 @@ class BrainRouter:
             return False
 
     def _model_net_blend(self, routed_model: str) -> tuple[float, int]:
-        """按 eval_report.json 实测门禁状态自适应校准神经网络融合权重，防过自信估值拖累搜索。"""
+        """按 eval_report.json 实测门禁状态与测试口径对齐融合权重，不截断关键合法招法。"""
         if routed_model in self._blend_cache:
             return self._blend_cache[routed_model]
-        res = (0.35, 6)
+        res = (0.35, 12)
         rep_path = self._models_dir / routed_model / "eval_report.json"
         if rep_path.is_file():
             try:
                 raw = json.loads(rep_path.read_text(encoding="utf-8"))
-                res = (0.50, 8) if raw.get("passed") is True else (0.20, 6)
+                details = raw.get("details") or {}
+                if raw.get("passed") is True:
+                    alpha = float(details.get("crn_net_alpha", 0.35))
+                    prior_k = int(details.get("crn_net_prior_k", 12))
+                    # 实战若未指定 prior_k 或指定 0，保留 12 防止极端 25+ 动作局面超时，同时覆盖全部常见招法
+                    res = (alpha, 12 if prior_k == 0 else prior_k)
+                else:
+                    res = (0.20, 12)
             except Exception:
                 pass
         self._blend_cache[routed_model] = res
