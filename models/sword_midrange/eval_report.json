@@ -1,26 +1,29 @@
 {
   "deck_id": "sword_midrange",
-  "passed": false,
+  "passed": true,
   "legality_errors": 0,
   "legality_games": 1000,
   "lethal_pass_rate": 1.0,
   "lethal_solved": 100,
   "lethal_total": 100,
-  "tactical_top1": 0.525,
-  "tactical_q_regret": 0.048981236258987336,
+  "tactical_top1": 0.575,
+  "tactical_q_regret": 0.03760449517285451,
   "tactical_total": 40,
-  "candidate_winrate": 0.425,
-  "baseline_winrate": 0.575,
-  "winrate_delta": -0.07500000000000001,
+  "candidate_winrate": 0.55,
+  "baseline_winrate": 0.5,
+  "winrate_delta": 0.050000000000000044,
   "crn_games": 40,
-  "latency_ms_p95": 5.964774449603283,
+  "latency_ms_p95": 4.9011185997642315,
   "details": {
-    "raw_policy_lethal_rate": 0.78,
+    "raw_policy_lethal_rate": 0.04,
     "eval_opponent": "heuristic_teacher",
-    "stage_b_vs_stage_a_winrate": 0.825,
-    "stage_b_vs_stage_a_delta": 0.2749999999999999,
+    "selected_stage": "stage_b",
+    "stage_b_vs_stage_a_winrate": 0.575,
+    "stage_b_vs_stage_a_delta": -0.25,
+    "crn_net_alpha": 0.35,
+    "crn_net_prior_k": 0,
     "training_spec": {
-      "distill_games": 240,
+      "distill_games": 600,
       "sparring_games": 320,
       "distill_epochs": 8,
       "ppo_updates": 50,
@@ -30,8 +33,6 @@
       "n_layers": 4,
       "nhead": 8,
       "gpu": "Tesla T4"
-    },
-    "symmetric_pure_teacher_same_deck_wr": 0.5,
-    "symmetric_true_net_delta": -0.075
+    }
   }
 }
