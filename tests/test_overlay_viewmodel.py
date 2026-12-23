@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from svwb_ai.brain.router import BrainDecision, TurnStepAdvice
 from svwb_ai.observer.ledger import LedgerSnapshot
-from svwb_ai.overlay.advisor_window import ShadowAdvisorOverlay
-from svwb_ai.overlay.view_model import AdvisorViewModel
+from svwb_ai.overlay.advisor_window import ShadowAdvisorOverlay, format_mission_overlay_line
+from svwb_ai.overlay.view_model import AdvisorViewModel, MissionOverlayInfo
 
 
 def _make_snapshot(
@@ -196,3 +196,53 @@ def test_headless_overlay_init_toggles_and_render() -> None:
     assert overlay.render_count == 1
     assert overlay.last_state == state
     overlay.close()
+
+
+def test_mission_overlay_info_four_ui_states_distinguished() -> None:
+    """Case 6: MissionOverlayInfo 强类型四态（loading/empty/error/normal）区分清晰且冻结。"""
+    vm = AdvisorViewModel()
+    infos = [
+        MissionOverlayInfo(ui_state="loading", mission_summary="正在读取大厅任务"),
+        MissionOverlayInfo(ui_state="empty"),
+        MissionOverlayInfo(ui_state="error", mission_summary="内存读取失败", guard_alert="连续读盘失败熔断"),
+        MissionOverlayInfo(
+            ui_state="normal",
+            mission_summary="每日任务 2/3",
+            chest_farm_text="宝箱续打 1/5",
+            deck_sync_hint="出战卡组：跳费龙",
+        ),
+    ]
+    rendered_styles = {}
+    for info in infos:
+        st = vm.update_from_snapshot(None, None, mission_info=info)
+        assert st.mission_ui_state == info.ui_state
+        assert st.mission_info == info
+        assert st.mission_summary == info.mission_summary
+        assert st.guard_alert == info.guard_alert
+        text, bg, fg = format_mission_overlay_line(st.mission_info)
+        rendered_styles[info.ui_state] = (text, bg, fg)
+
+    # loading 与 empty、error、normal 样式与文案均明确区分
+    assert "⏳" in rendered_styles["loading"][0]
+    assert "待同步" in rendered_styles["empty"][0]
+    assert "❌" in rendered_styles["error"][0]
+    assert "每日任务 2/3" in rendered_styles["normal"][0]
+    assert rendered_styles["loading"][2] != rendered_styles["empty"][2]
+    assert rendered_styles["error"][1] != rendered_styles["normal"][1]
+
+    # guard_alert 与任务同步 error 态严格独立：熔断暂停不应伪装为任务同步失败
+    from svwb_ai.web.server import WorkbenchState
+
+    wb = WorkbenchState()
+    wb.update_missions_runtime(
+        missions=[{"mission_id": 1, "title": "在对战中胜利2次", "progress": 1, "require": 2, "status": 0}],
+        guard_state={"paused": True, "pause_reason": "连续失败 6 局触发安全熔断"},
+        error="",
+    )
+    info_guard = wb.overlay_mission_info_snapshot()
+    assert info_guard.ui_state == "normal"
+    assert "6 局" in info_guard.guard_alert
+
+    st_legacy = vm.update_from_snapshot(None, None, mission_summary="每日任务 1/3", guard_alert="F12 急停")
+    assert st_legacy.mission_ui_state == "normal"
+    assert st_legacy.guard_alert == "F12 急停"

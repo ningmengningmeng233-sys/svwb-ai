@@ -10,7 +10,24 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence
+
+from svwb_ai.observer.mem_reflection import (
+    BattlePlayerStateDict,
+    CLS_BATTLE_VIEW_SERVER_DATA,
+    DeckTrackerCache,
+    DynamicIl2CppReader,
+    LayoutError,
+    RawDeckInfo,
+    RawMissionItem,
+    RawVictoryChestState,
+    ReflectionError,
+)
+
+BattleResultCode = Literal[1, 2]
+
+if TYPE_CHECKING:
+    from svwb_ai.observer.master_memory import MasterMemoryReader
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCHEMA_PATH = _REPO_ROOT / "data" / "il2cpp_schema.json"
@@ -109,6 +126,7 @@ class RawBattleFrame:
     process_identity: int = 0
     observed_action: int | None = None
     is_animating: bool = False
+    me_result: BattleResultCode | None = None  # 1 = win, 2 = lose, None = undecided/unknown
 
 
 @dataclass(slots=True)
@@ -190,6 +208,16 @@ class MemoryBackend(ABC):
     @abstractmethod
     def process_identity(self) -> int:
         """返回用于校验进程未重启的唯一身份签名。"""
+
+    def readable_ranges(
+        self,
+        heap: bool = True,
+        *,
+        max_regions: int = 16384,
+    ) -> list[tuple[int, int]]:
+        """枚举目标进程可读虚拟内存区间列表 `(base_addr, size)`。"""
+        _ = heap, max_regions
+        return []
 
     def close(self) -> None:
         """释放只读句柄。"""
@@ -323,11 +351,13 @@ class Win32ReadProcessMemoryBackend(MemoryBackend):
             return None
         return buf.raw
 
-    def readable_ranges(self) -> list[tuple[int, int]]:
+    def readable_ranges(
+        self, heap: bool = True, *, max_regions: int = 16384
+    ) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
-        addr = 0
+        addr = 0x10000
         mbi = _MEMORY_BASIC_INFORMATION()
-        while addr < 0x7FFFFFFFFFFF:
+        while addr < 0x7FFFFFFF0000:
             res = self._k32.VirtualQueryEx(
                 self._handle,
                 ctypes.c_void_p(addr),
@@ -340,14 +370,16 @@ class Win32ReadProcessMemoryBackend(MemoryBackend):
             size = int(mbi.RegionSize or 0)
             if size <= 0:
                 break
-            if (
-                mbi.State == MEM_COMMIT
-                and (mbi.Protect & 0xFF) in PAGE_READABLE
-                and int(mbi.Type) == MEM_PRIVATE
-            ):
-                out.append((base, size))
+            prot = int(mbi.Protect)
+            low_prot = prot & 0xFF
+            if mbi.State == MEM_COMMIT and not (prot & 0x700):
+                if heap:
+                    if int(mbi.Type) == MEM_PRIVATE and low_prot in (0x04, 0x08, 0x40, 0x80):
+                        out.append((base, size))
+                elif low_prot in PAGE_READABLE or low_prot == 0x08:
+                    out.append((base, size))
             addr = base + size
-            if len(out) > 4096:
+            if len(out) >= max_regions:
                 break
         return out
 
@@ -454,8 +486,14 @@ class MockBufferMemoryBackend(MemoryBackend):
         for off in range(size):
             self._mem.setdefault(base + off, 0)
 
-    def readable_ranges(self) -> list[tuple[int, int]]:
-        if not self._mem:
+    def readable_ranges(
+        self,
+        heap: bool = True,
+        *,
+        max_regions: int = 16384,
+    ) -> list[tuple[int, int]]:
+        _ = heap
+        if not self._mem or max_regions <= 0:
             return []
         addrs = sorted(self._mem.keys())
         ranges: list[tuple[int, int]] = []
@@ -465,9 +503,11 @@ class MockBufferMemoryBackend(MemoryBackend):
                 prev = a
             else:
                 ranges.append((start, prev - start + 1))
+                if len(ranges) >= max_regions:
+                    return ranges
                 start = prev = a
         ranges.append((start, prev - start + 1))
-        return ranges
+        return ranges[:max_regions]
 
 
 # ---------------------------------------------------------------------------
@@ -691,16 +731,26 @@ class DualClientReader:
         me_mpo_address: int | None = None,
         opp_mpo_address: int | None = None,
         schema_path: Path = DEFAULT_SCHEMA_PATH,
+        deck_cache_path: str | Path | None = None,
     ) -> None:
         self.backend = backend
         self.client_profile = client_profile
         self.root_address = root_address
         self.me_mpo_address = me_mpo_address
         self.opp_mpo_address = opp_mpo_address
+        self.battle_view_server_data_address: int | None = None
+        self._dynamic_me_mpo_address: int | None = None
+        self._dynamic_opp_mpo_address: int | None = None
+        self.last_error: str | None = None
         self.schema = _load_schema(schema_path)
         self.inspector = Il2CppInspector(backend) if backend is not None else None
+        self.dynamic_reader = (
+            DynamicIl2CppReader(backend) if backend is not None else None
+        )
+        self.deck_cache = DeckTrackerCache(store_path=deck_cache_path)
         self.session: ClientSession | None = None
         self._class_ptr_cache: dict[str, int] = {}
+        self._ended_battle_views: set[tuple[int, int]] = set()
 
     def _infer_class_id_from_cards(
         self,
@@ -799,6 +849,62 @@ class DualClientReader:
         deadline = time.monotonic() + max(0.2, float(timeout_sec))
         max_bytes = max(1, int(max_scan_mb)) * 1024 * 1024
         chunk_sz = 4 * 1024 * 1024
+
+        # 优先尝试零 OCR 动态反射：定位 BattleViewServerData._players[0/1]（双端统一结构）
+        if self.dynamic_reader is not None:
+            try:
+                hits = self.dynamic_reader.find_objects(
+                    (CLS_BATTLE_VIEW_SERVER_DATA,),
+                    max_scan_bytes=max_bytes,
+                    deadline=deadline,
+                )
+                candidates_views: list[int] = []
+                for v_addr in hits.get(CLS_BATTLE_VIEW_SERVER_DATA, ()):
+                    try:
+                        arr_ptr, me_cand, opp_cand = self.dynamic_reader.read_battle_players(v_addr)
+                    except LayoutError:
+                        raise
+                    except ReflectionError:
+                        continue
+                    if (v_addr, arr_ptr) in self._ended_battle_views:
+                        continue
+                    # 跳过内存里本身已终局的视图并记入已结束集合（绝不用全局 known_views 误杀进行中的第 2 局）
+                    try:
+                        me_st = self.dynamic_reader.read_battle_state(me_cand, is_opponent=False)
+                        opp_st = (
+                            self.dynamic_reader.read_battle_state(opp_cand, is_opponent=True)
+                            if opp_cand
+                            else None
+                        )
+                        if (
+                            int(me_st.get("result", 0)) != 0
+                            or int(me_st.get("life", 20)) <= 0
+                            or (opp_st is not None and int(opp_st.get("life", 20)) <= 0)
+                        ):
+                            self._ended_battle_views.add((v_addr, arr_ptr))
+                            continue
+                    except LayoutError:
+                        raise
+                    except ReflectionError:
+                        continue
+                    candidates_views.append(v_addr)
+
+                active = self.dynamic_reader.select_active_battle_view(candidates_views)
+                if active is not None:
+                    view_addr, _arr, me_ptr, opp_ptr = active
+                    self.battle_view_server_data_address = view_addr
+                    self._dynamic_me_mpo_address = me_ptr
+                    self._dynamic_opp_mpo_address = opp_ptr or None
+                    self.last_error = None
+                    return True
+                # 未命中活跃对局时清空陈旧的动态对局根指针，避免旧局 phase="ended" 锁死大厅托管
+                self.battle_view_server_data_address = None
+                self._dynamic_me_mpo_address = None
+                self._dynamic_opp_mpo_address = None
+            except LayoutError as exc:
+                self.last_error = f"LayoutError: {exc}"
+            except ReflectionError:
+                pass
 
         if self.client_profile == "steam_intl":
             bv_klass = self._find_il2cpp_class_ptr(
@@ -926,6 +1032,13 @@ class DualClientReader:
                 self.backend = backend
                 self.client_profile = profile_name
                 self.inspector = Il2CppInspector(backend)
+                self.dynamic_reader = DynamicIl2CppReader(backend)
+                self.battle_view_server_data_address = None
+                self._dynamic_me_mpo_address = None
+                self._dynamic_opp_mpo_address = None
+                self._ended_battle_views.clear()
+                self.last_error = None
+                self.deck_cache.mark_new_session()
                 if root_address is not None:
                     self.root_address = root_address
                 if me_mpo_address is not None:
@@ -952,11 +1065,237 @@ class DualClientReader:
                 return None
 
         try:
+            if (
+                self.battle_view_server_data_address
+                and self.dynamic_reader is not None
+            ):
+                # 命中动态反射路径时严禁在失败/撕裂帧时回退旧读取器，避免错把 _players 当旧结构解析
+                return self._read_battle_view_server_data_frame()
             if self.client_profile == "steam_intl":
                 return self._read_steam_frame()
             return self._read_cn_mumu_frame()
-        except (OSError, ValueError, TypeError, struct.error):
+        except LayoutError as exc:
+            self.last_error = f"LayoutError: {exc}"
             return None
+        except (OSError, ValueError, TypeError, struct.error, ReflectionError):
+            return None
+
+    def _dict_to_player_snapshot(self, state: BattlePlayerStateDict) -> RawPlayerSnapshot:
+        hand = [
+            RawHandCard(
+                unique_id=int(c["unique_id"]),
+                card_id=int(c["card_id"]),
+                cost=c.get("cost"),
+                spellboost=c.get("spellboost"),
+                has_spellboost=c.get("has_spellboost"),
+                is_open_opponent=bool(c.get("is_open_opponent", False)),
+            )
+            for c in state.get("hand", ())
+        ]
+        field_cards: list[RawFieldCard] = []
+        for fc in state.get("field", ()):
+            ctype_id = int(fc.get("card_type", 0))
+            countdown = fc.get("countdown")
+            atk = max(0, int(fc.get("atk", 0)))
+            hp = int(fc.get("life", 0))
+            is_amulet = bool(
+                fc.get("is_earth_sigil")
+                or ctype_id in (3, 4)
+                or (countdown is not None and countdown > 0 and atk == 0 and hp == 0)
+            )
+            evolve_state = int(fc.get("evolve_state", 0))
+            field_cards.append(
+                RawFieldCard(
+                    unique_id=int(fc["unique_id"]),
+                    card_id=int(fc["card_id"]),
+                    atk=atk,
+                    hp=hp,
+                    max_hp=fc.get("max_life"),
+                    card_type="amulet" if is_amulet else "unit",
+                    evolved=evolve_state >= 1,
+                    super_evolved=evolve_state >= 2,
+                    countdown=countdown,
+                    stack=int(fc.get("stack", 0)),
+                    evidence=int(fc.get("evidence", 0)),
+                    keywords=list(fc.get("keywords", ())),
+                )
+            )
+        played = list(state.get("played_card_ids", ()))
+        destroyed = list(state.get("destroyed_card_ids", ()))
+        raw_cls = int(state.get("class_id", 0))
+        cls_id = (
+            raw_cls
+            if 1 <= raw_cls <= 7
+            else self._infer_class_id_from_cards(hand, field_cards, played)
+        )
+        return RawPlayerSnapshot(
+            class_id=cls_id,
+            hp=int(state.get("life", 20)),
+            max_hp=int(state.get("max_life", 20)),
+            pp=int(state.get("pp", 0)),
+            max_pp=int(state.get("max_pp", 0)),
+            evo=int(state.get("ep", 0)),
+            max_evo=int(state.get("max_ep", 2)),
+            super_evo=int(state.get("sep", 0)),
+            max_super_evo=int(state.get("max_sep", 2)),
+            extra_pp=int(state.get("extra_pp", 0)),
+            extra_pp_state=int(state.get("extra_pp_state", 0)),
+            is_used_extra_pp_this_turn=bool(state.get("is_used_extra_pp_this_turn", False)),
+            deck_count=int(state.get("deck_count", 0)),
+            cemetery_count=int(state.get("cemetery_count", 0)),
+            rally=int(state.get("rally", 0)),
+            evolve_count=int(state.get("evolve_count", 0)),
+            manual_evolve_count=int(state.get("manual_evolve_count", 0)),
+            is_evolved_this_turn=bool(state.get("is_evolved_this_turn", False)),
+            play_count=int(state.get("play_count", 0)),
+            is_first_side=bool(state.get("is_first_side", False)),
+            is_end_mulligan=bool(state.get("is_end_mulligan", False)),
+            hand_hidden=int(state.get("hand_hidden", 0)),
+            hand=hand,
+            field=field_cards,
+            played_card_ids=played,
+            destroyed_card_ids=destroyed,
+        )
+
+    def _read_battle_view_server_data_frame(self) -> RawBattleFrame | None:
+        assert self.dynamic_reader is not None and self.backend is not None
+        view = self.battle_view_server_data_address
+        if not view:
+            return None
+        arr, me_ptr, opp_ptr = self.dynamic_reader.read_battle_players(view)
+        self._dynamic_me_mpo_address = me_ptr
+        self._dynamic_opp_mpo_address = opp_ptr or None
+
+        view_meta = self.dynamic_reader.read_battle_view_meta(view)
+        me_state = self.dynamic_reader.read_battle_state(me_ptr, is_opponent=False)
+        opp_state = (
+            self.dynamic_reader.read_battle_state(opp_ptr, is_opponent=True)
+            if opp_ptr
+            else None
+        )
+        # 防撕裂：读取完成后确认 _players 数组指针未在读盘期间切换
+        if self.dynamic_reader.read_battle_players(view)[0] != arr:
+            return None
+
+        me_snap = self._dict_to_player_snapshot(me_state)
+        opp_snap = (
+            self._dict_to_player_snapshot(opp_state)
+            if opp_state is not None
+            else RawPlayerSnapshot()
+        )
+        me_turn = max(0, int(me_state.get("turn", 0)))
+        opp_turn = max(0, int(opp_state.get("turn", 0))) if opp_state is not None else -1
+
+        # 回合归属判定：显式字段 -> 可操作动作列表 -> 双方回合数奇偶 -> 无法确认时严禁伪造 True
+        turn_owner: bool | None = view_meta.get("is_my_turn")
+        if turn_owner is None:
+            turn_owner = me_state.get("is_my_turn")
+        if turn_owner is None and view_meta.get("has_actionable"):
+            turn_owner = True
+        if turn_owner is None and opp_state is not None and (me_turn > 0 or opp_turn > 0):
+            if me_snap.is_first_side:
+                turn_owner = me_turn > opp_turn
+            else:
+                turn_owner = me_turn > 0 and me_turn >= opp_turn
+
+        is_awaiting_choice = bool(
+            view_meta.get("is_awaiting_choice") or me_state.get("is_awaiting_choice")
+        )
+
+        raw_result = me_state.get("result")
+        result_code = (
+            int(raw_result)
+            if isinstance(raw_result, int) and not isinstance(raw_result, bool)
+            else 0
+        )
+        me_result: BattleResultCode | None = (
+            1 if result_code == 1 else (2 if result_code == 2 else None)
+        )
+        if result_code != 0 or me_snap.hp <= 0 or opp_snap.hp <= 0:
+            phase = "ended"
+            is_my_turn = False
+            self._ended_battle_views.add((view, arr))
+        elif not me_snap.is_end_mulligan:
+            phase = "mulligan"
+            is_my_turn = True
+        elif turn_owner is True:
+            phase = "main"
+            is_my_turn = True
+        elif turn_owner is False:
+            phase = "opponent"
+            is_my_turn = False
+        else:
+            # 无法确认当前是否己方回合时降级为 unknown + is_my_turn=False，杜绝对手回合误出牌
+            phase = "unknown"
+            is_my_turn = False
+
+        self.last_error = None
+        return RawBattleFrame(
+            client_profile=self.client_profile,
+            timestamp_ms=int(time.time() * 1000),
+            turn=me_turn,
+            first=0 if me_snap.is_first_side else 1,
+            phase=phase,
+            is_my_turn=is_my_turn,
+            is_awaiting_choice=is_awaiting_choice,
+            me=me_snap,
+            opp=opp_snap,
+            process_identity=self.backend.process_identity(),
+            me_result=me_result,
+        )
+
+    def read_lobby_decks(
+        self,
+        *,
+        master: MasterMemoryReader | None = None,
+        update_cache: bool = True,
+    ) -> list[RawDeckInfo]:
+        """零 OCR 读取大厅 `DeckInfoList` -> `DeckInfo` 卡组并自动写入本地卡组缓存。"""
+        if (
+            self.backend is None
+            or self.dynamic_reader is None
+            or not self.backend.is_alive()
+        ):
+            return []
+        base_map = master.card_base_map() if master is not None else {}
+        hash_map = master.card_hash_map() if master is not None else None
+        base_of = (lambda cid: base_map.get(cid, cid)) if base_map else None
+        decks = self.dynamic_reader.read_decks(base_of=base_of, hash_of=hash_map)
+        if update_cache and decks:
+            self.deck_cache.update(decks)
+        return decks
+
+    def read_daily_missions(
+        self,
+        master: MasterMemoryReader | None = None,
+    ) -> list[RawMissionItem]:
+        """零 OCR 读取运行期每日/限时任务列表（`MissionSection` + `DailyMissionElementView`）。"""
+        if (
+            self.backend is None
+            or self.dynamic_reader is None
+            or not self.backend.is_alive()
+        ):
+            return []
+        return self.dynamic_reader.read_missions(master=master)
+
+    def read_victory_chest(self) -> RawVictoryChestState:
+        """零 OCR 读取运行期 `VictoryRewardCampaign`（排位宝箱 / 获胜奖励）状态。"""
+        if (
+            self.backend is None
+            or self.dynamic_reader is None
+            or not self.backend.is_alive()
+        ):
+            return RawVictoryChestState(campaign_active=False)
+        return self.dynamic_reader.read_victory_chest()
+
+    def identify_active_deck(
+        self,
+        hands: Sequence[Any],
+        seen: set[int],
+        uids: Mapping[int, int] | None = None,
+    ) -> tuple[RawDeckInfo | None, list[RawDeckInfo]]:
+        """利用已缓存大厅卡组 + UID 顺序/手牌自动识别当前出战卡组。"""
+        return self.deck_cache.identify_active_deck(hands, seen, uids)
 
     # ---- Steam International Client (BattleView / BattlePlayerViewOppo / HandCardView) ----
 
@@ -1239,7 +1578,12 @@ class DualClientReader:
         else:
             opp_snap = RawPlayerSnapshot()
 
-        if is_retired or me_snap.hp <= 0 or opp_snap.hp <= 0:
+        raw_res = ins.read_i32_field(me_mpo, "<Result>k__BackingField")
+        me_result: BattleResultCode | None = (
+            1 if raw_res == 1 else (2 if raw_res == 2 else None)
+        )
+
+        if is_retired or me_result is not None or me_snap.hp <= 0 or opp_snap.hp <= 0:
             phase = "ended"
         elif not mulligan_done or not me_snap.is_end_mulligan:
             phase = "mulligan"
@@ -1262,6 +1606,7 @@ class DualClientReader:
             opp=opp_snap,
             process_identity=self.backend.process_identity(),
             is_animating=is_animating,
+            me_result=me_result,
         )
 
     def _read_mpo_player(

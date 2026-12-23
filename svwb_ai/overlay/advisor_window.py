@@ -6,7 +6,11 @@ import ctypes
 import sys
 from typing import Any
 
-from svwb_ai.overlay.view_model import AdvisorViewModel, OverlayRenderState
+from svwb_ai.overlay.view_model import (
+    AdvisorViewModel,
+    MissionOverlayInfo,
+    OverlayRenderState,
+)
 
 # Win32 窗口扩展样式常量（仅用于本进程自身悬浮窗 HWND，绝不触碰游戏进程）
 GWL_EXSTYLE = -20
@@ -36,6 +40,33 @@ _BANNER_COLORS: dict[str, tuple[str, str]] = {
     "degraded_warning": ("#78350f", "#fcd34d"),
     "desync_prompt": ("#581c87", "#f5d0fe"),
 }
+
+_MISSION_STATE_COLORS: dict[str, tuple[str, str]] = {
+    "loading": ("#1e293b", "#cbd5e1"),
+    "empty": ("#0f172a", "#64748b"),
+    "error": ("#450a0a", "#fca5a5"),
+    "normal": ("#0f172a", "#93c5fd"),
+}
+
+
+def format_mission_overlay_line(info: MissionOverlayInfo) -> tuple[str, str, str]:
+    """根据 `MissionOverlayInfo.ui_state` 生成区分 loading/empty/error/normal 的展示文本与配色。"""
+    bg, fg = _MISSION_STATE_COLORS.get(info.ui_state, ("#0f172a", "#93c5fd"))
+    parts = [
+        part
+        for part in (info.mission_summary, info.chest_farm_text, info.deck_sync_hint)
+        if part
+    ]
+    joined = "  |  ".join(parts)
+    if info.ui_state == "loading":
+        text = f"⏳ {joined}" if joined else "⏳ 正在同步大厅任务与卡组..."
+    elif info.ui_state == "error":
+        text = f"❌ {joined}" if joined else "❌ 大厅任务同步异常"
+    elif info.ui_state == "empty":
+        text = joined or "每日任务：待同步（进入大厅自动读取）"
+    else:
+        text = joined
+    return text, bg, fg
 
 
 def _resolve_win32_hwnd(tk_root: Any) -> int:
@@ -102,6 +133,8 @@ class ShadowAdvisorOverlay:
         self._banner_label: Any = None
         self._meta_label: Any = None
         self._opp_label: Any = None
+        self._mission_label: Any = None
+        self._guard_label: Any = None
         self._steps_frame: Any = None
         self._footer_label: Any = None
         self._font_normal: Any = None
@@ -177,6 +210,34 @@ class ShadowAdvisorOverlay:
             justify="left",
         )
         self._opp_label.pack(fill="x")
+
+        self._mission_label = tk.Label(
+            root,
+            text="",
+            bg="#0f172a",
+            fg="#93c5fd",
+            font=("Microsoft YaHei UI", 9),
+            anchor="w",
+            padx=14,
+            pady=1,
+            wraplength=self.width - 28,
+            justify="left",
+        )
+        self._mission_label.pack(fill="x")
+
+        self._guard_label = tk.Label(
+            root,
+            text="",
+            bg="#0f172a",
+            fg="#fecaca",
+            font=self._font_bold,
+            anchor="w",
+            padx=14,
+            pady=2,
+            wraplength=self.width - 28,
+            justify="left",
+        )
+        self._guard_label.pack(fill="x")
 
         self._steps_frame = tk.Frame(root, bg="#0f172a", padx=14, pady=8)
         self._steps_frame.pack(fill="both", expand=True)
@@ -258,6 +319,17 @@ class ShadowAdvisorOverlay:
         self._banner_label.configure(text=state.banner_text, bg=bg, fg=fg)
         self._meta_label.configure(text=f"{state.win_prob_text}  |  模型：{state.routed_model}")
         self._opp_label.configure(text=state.opp_archetype_text)
+
+        mission_text, mission_bg, mission_fg = format_mission_overlay_line(state.mission_info)
+        self._mission_label.configure(text=mission_text, bg=mission_bg, fg=mission_fg)
+        if state.guard_alert:
+            self._guard_label.configure(
+                text=f"⚠️ {state.guard_alert}",
+                bg="#7f1d1d",
+                fg="#fecaca",
+            )
+        else:
+            self._guard_label.configure(text="", bg="#0f172a", fg="#fecaca")
 
         for child in self._steps_frame.winfo_children():
             child.destroy()

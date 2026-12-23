@@ -10,19 +10,26 @@ import logging
 import sys
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from svwb_ai import swb_core
-from svwb_ai.actuator.coords import BoardCoordMapper
+from svwb_ai.actuator.coords import BoardCoordMapper, load_coord_overrides
 from svwb_ai.actuator.executor import ActuatorController
-from svwb_ai.brain.router import BrainRouter
+from svwb_ai.brain.remote_client import BrainBackend, RemoteBrainClient
+from svwb_ai.brain.router import BrainDecision, BrainRouter
 from svwb_ai.decks import DeckRegistry, decode_any_deckcode
-from svwb_ai.observer.il2cpp_readonly import DualClientReader
+from svwb_ai.missions.lobby_driver import ZeroOcrLobbyDriver
+from svwb_ai.missions.models import AutopilotDecision, to_plain_dict
+from svwb_ai.observer.il2cpp_readonly import DualClientReader, RawBattleFrame
 from svwb_ai.observer.ledger import MatchLedger
+from svwb_ai.observer.mem_reflection import DynamicIl2CppReader, LayoutError, ReflectionError
 from svwb_ai.overlay.advisor_window import ShadowAdvisorOverlay
 from svwb_ai.overlay.view_model import AdvisorViewModel
 from svwb_ai.rl import ensure_bundle_loaded
-from svwb_ai.web.server import WorkbenchState, create_workbench_server
+from svwb_ai.web.server import LobbySnapshot, WorkbenchState, create_workbench_server
+
+if TYPE_CHECKING:
+    from svwb_ai.observer.master_memory import MasterMemoryReader
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -89,7 +96,429 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-overlay", action="store_true", help="仅启动本地试炼台，不启动悬浮窗")
     parser.add_argument("--poll-ms", type=int, default=120, help="内存轮询间隔（毫秒）")
     parser.add_argument("--once", action="store_true", help="执行单次刷新后退出（用于冒烟检查）")
+    parser.add_argument(
+        "--missions-auto",
+        action="store_true",
+        help="启用零 OCR 每日任务自动调度与托管（默认排无限天梯）",
+    )
+    parser.add_argument(
+        "--chest-farm",
+        action="store_true",
+        help="每日任务清完后切至最高胜率主力卡组续打无限天梯刷宝箱",
+    )
+    parser.add_argument(
+        "--chest-limit",
+        type=int,
+        default=5,
+        help="每日刷宝箱上限（默认 5）",
+    )
+    parser.add_argument(
+        "--max-games",
+        type=int,
+        default=20,
+        help="单次托管最大对局数（默认 20）",
+    )
+    parser.add_argument(
+        "--max-consecutive-losses",
+        type=int,
+        default=6,
+        help="连续失败熔断停机阈值（默认 6）",
+    )
+    parser.add_argument(
+        "--remote-brain-url",
+        default="",
+        help="可选远程精算大脑 HTTP 地址（如 http://192.168.1.100:8765）",
+    )
+    parser.add_argument(
+        "--brain-token",
+        default=None,
+        help="可选写接口与远程大脑访问令牌（绑定非回环地址且未提供时将自动生成并打印）",
+    )
+    parser.add_argument(
+        "--master-memory",
+        default=None,
+        help="可选本地 MasterMemory 主数据文件路径（mastermemory.bytes）",
+    )
+    parser.add_argument(
+        "--coords-file",
+        default=None,
+        help="可选 16:9 归一化大厅/任务校准坐标 JSON 覆盖文件路径",
+    )
     return parser
+
+
+class _DynamicBrainBackend:
+    """支持运行期在 Web 控制台热切换 Remote Brain URL 的动态推理后端。"""
+
+    def __init__(self, local_router: BrainRouter, wb_state: WorkbenchState) -> None:
+        self._local_router = local_router
+        self._wb_state = wb_state
+        self._cached_url: str = ""
+        self._cached_token: str | None = None
+        self._remote_client: RemoteBrainClient | None = None
+
+    def decide(
+        self,
+        game: swb_core.Game,
+        my_deck_cards: list[int],
+        my_class: int,
+        opp_class: int,
+        opp_revealed: dict[int, int] | None = None,
+        time_budget_ms: int = 1200,
+    ) -> BrainDecision:
+        url = self._wb_state.get_remote_brain_url()
+        if not url:
+            self._cached_url = ""
+            self._cached_token = None
+            self._remote_client = None
+            return self._local_router.decide(
+                game=game,
+                my_deck_cards=my_deck_cards,
+                my_class=my_class,
+                opp_class=opp_class,
+                opp_revealed=opp_revealed,
+                time_budget_ms=time_budget_ms,
+            )
+        auth_tok = self._wb_state.get_brain_auth_token()
+        if self._remote_client is None or self._cached_url != url or self._cached_token != auth_tok:
+            self._cached_url = url
+            self._cached_token = auth_tok
+            self._remote_client = RemoteBrainClient(
+                base_url=url,
+                fallback_router=self._local_router,
+                auth_token=auth_tok,
+            )
+        return self._remote_client.decide(
+            game=game,
+            my_deck_cards=my_deck_cards,
+            my_class=my_class,
+            opp_class=opp_class,
+            opp_revealed=opp_revealed,
+            time_budget_ms=time_budget_ms,
+        )
+
+
+def _init_master_memory(
+    explicit_path: str | None,
+    *,
+    discover_local: bool,
+) -> tuple[MasterMemoryReader | None, dict[str, Any]]:
+    try:
+        from svwb_ai.observer.master_memory import MasterMemoryReader
+    except ImportError:
+        return None, {"available": False, "path": "", "source": "builtin_fallback"}
+
+    try:
+        if explicit_path:
+            mm = MasterMemoryReader.from_file(explicit_path)
+            return mm, {"available": True, "path": str(explicit_path), "source": "explicit_path"}
+        if discover_local:
+            discovered = MasterMemoryReader.discover_with_xor()
+            if discovered is not None:
+                found_path, xor_key = discovered
+                mm = MasterMemoryReader.from_file(found_path, xor_key=xor_key)
+                return mm, {"available": True, "path": str(found_path), "source": "auto_discovered"}
+    except (OSError, ValueError, RuntimeError) as exc:
+        _LOGGER.warning("加载 MasterMemory 失败，降级使用内置字典：%s", exc)
+    return None, {"available": False, "path": str(explicit_path or ""), "source": "builtin_fallback"}
+
+
+def record_battle_frame_outcome(
+    frame: RawBattleFrame,
+    wb_state: WorkbenchState,
+    *,
+    already_recorded: bool = False,
+) -> bool:
+    """根据 `RawBattleFrame.me_result`（1=胜, 2=负, None/0=未决）精确记账，未知结果绝不记为失败。"""
+    if already_recorded:
+        return True
+    if frame.phase != "ended":
+        return False
+    res_code = frame.me_result
+    if res_code not in (1, 2):
+        return False
+    won = res_code == 1
+    wb_state.record_match_outcome(won)
+    return True
+
+
+def update_battle_lifecycle_state(
+    frame: RawBattleFrame | None,
+    wb_state: WorkbenchState,
+    *,
+    in_battle_event: threading.Event,
+    match_result_recorded: bool,
+) -> bool:
+    """统一维护对局中/已结束/大厅生命周期：终局记账后立即解除 in_battle_event，恢复大厅托管。"""
+    if frame is None:
+        in_battle_event.clear()
+        return False
+    if frame.phase == "ended" or frame.me_result in (1, 2):
+        recorded = record_battle_frame_outcome(
+            frame,
+            wb_state,
+            already_recorded=match_result_recorded,
+        )
+        in_battle_event.clear()
+        return recorded
+    in_battle_event.set()
+    if frame.phase in ("mulligan", "main"):
+        return False
+    return match_result_recorded
+
+
+def _publish_lobby_snapshot(
+    wb_state: WorkbenchState,
+    *,
+    read_ok: bool,
+    screen: str,
+    missions_payload: list[dict[str, Any]] | None = None,
+    chest_payload: dict[str, Any] | None = None,
+    error: str = "",
+) -> LobbySnapshot:
+    decks_info = wb_state.get_live_decks(refresh_disk=False)
+    active = decks_info.get("active_deck")
+    status = wb_state.get_missions_status()
+    missions_list = (
+        list(missions_payload)
+        if missions_payload is not None
+        else list(status.get("missions") or [])
+    )
+    chest_dict = (
+        chest_payload
+        if chest_payload is not None
+        else (status.get("chest_state") if isinstance(status.get("chest_state"), dict) else {})
+    )
+    chest_popup_open = bool(
+        chest_dict.get("campaign_active") and int(chest_dict.get("reward_count", 0)) > 0
+    )
+    snapshot: LobbySnapshot = {
+        "read_ok": bool(read_ok),
+        "error": str(error or ""),
+        "screen": str(screen or "lobby"),
+        "missions": missions_list,
+        "chest_popup_open": chest_popup_open,
+        "selected_deck_id": active.get("deck_id") if isinstance(active, dict) else None,
+        "updated_at": time.monotonic(),
+    }
+    wb_state.update_lobby_snapshot(snapshot)
+    return snapshot
+
+
+def _collect_lobby_state(
+    *,
+    read_decks_fn: Callable[[], Sequence[Any] | None] | None,
+    read_missions_fn: Callable[[], Sequence[Any] | None] | None,
+    read_chest_fn: Callable[[], Any] | None,
+    wb_state: WorkbenchState,
+    screen_fn: Callable[[], str] | None = None,
+    error_prefix: str = "大厅任务/卡组同步失败",
+    stop_event: threading.Event | None = None,
+) -> bool:
+    """单一真源大厅数据采集器：严格区分 None（未读/不可用）与 []（真实清空），更新缓存快照。"""
+    try:
+        decks_payload: list[dict[str, Any]] | None = None
+        if callable(read_decks_fn):
+            raw_decks = read_decks_fn()
+            if raw_decks is not None:
+                decks_payload = [to_plain_dict(d) for d in raw_decks]
+
+        missions_payload: list[dict[str, Any]] | None = None
+        if callable(read_missions_fn):
+            raw_missions = read_missions_fn()
+            if raw_missions is not None:
+                missions_payload = [to_plain_dict(m) for m in raw_missions]
+
+        chest_payload: dict[str, Any] | None = None
+        if callable(read_chest_fn):
+            chest_raw = read_chest_fn()
+            if chest_raw is not None:
+                chest_payload = to_plain_dict(chest_raw)
+
+        wb_state.update_missions_runtime(
+            live_decks=decks_payload,
+            missions=missions_payload,
+            chest_state=chest_payload,
+            error="",
+        )
+        _publish_lobby_snapshot(
+            wb_state,
+            read_ok=True,
+            screen=screen_fn() if callable(screen_fn) else "lobby",
+            missions_payload=missions_payload,
+            chest_payload=chest_payload,
+            error="",
+        )
+        return True
+    except (OSError, ReflectionError, LayoutError, RuntimeError, ValueError, TypeError) as exc:
+        if stop_event is not None and stop_event.is_set():
+            return False
+        err_msg = f"{error_prefix}：{exc}"
+        _LOGGER.warning("%s", err_msg)
+        wb_state.record_read_failure(str(exc))
+        wb_state.update_missions_runtime(error=err_msg)
+        _publish_lobby_snapshot(wb_state, read_ok=False, screen="lobby", error=str(exc))
+        return False
+
+
+def _step_autopilot_from_cached_state(
+    *,
+    wb_state: WorkbenchState,
+    actuator: ActuatorController,
+    lobby_driver: ZeroOcrLobbyDriver | None = None,
+    drive_lobby: bool = False,
+) -> AutopilotDecision | None:
+    """仅基于内存缓存状态推进每日任务规划与大厅驱动（绝不触发同步全堆扫描）。"""
+    if not wb_state.is_missions_enabled():
+        return None
+
+    if actuator.mouse.is_emergency_stopped():
+        wb_state.record_emergency_stop()
+        wb_state.update_missions_runtime()
+        return None
+
+    if wb_state.is_guard_paused():
+        return None
+
+    status = wb_state.plan_missions({})
+    if not (status.get("missions") or []):
+        return None
+
+    decision = wb_state.get_last_decision()
+    if decision is None:
+        return None
+
+    if decision.action == "stop_done":
+        wb_state.configure_missions({"enabled": False})
+        return decision
+    if decision.action in ("stop_paused", "wait_manual"):
+        return decision
+
+    if drive_lobby and lobby_driver is not None:
+        res = lobby_driver.execute_decision(decision, scheduler=wb_state.scheduler)
+        if not res.ok:
+            wb_state.update_missions_runtime(error=res.message_cn)
+        else:
+            wb_state.update_missions_runtime(error="")
+    return decision
+
+
+class _LobbySyncWorker:
+    """后台守护线程：节流执行大厅全堆扫描并刷新 WorkbenchState 缓存快照，零阻塞 120ms 主循环。"""
+
+    def __init__(
+        self,
+        *,
+        reader: DualClientReader,
+        wb_state: WorkbenchState,
+        mm_reader: Any = None,
+        interval_sec: float = 3.0,
+        in_battle_event: threading.Event | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        self._reader = reader
+        self._wb_state = wb_state
+        self._mm_reader = mm_reader
+        self._interval_sec = max(0.05, float(interval_sec))
+        self._in_battle_event = in_battle_event or threading.Event()
+        self._stop_event = stop_event or threading.Event()
+        self._worker_backend: Any = None
+        self._worker_dyn: DynamicIl2CppReader | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(
+            target=self._run,
+            name="svwb-lobby-sync",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 1.0) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def _ensure_worker_reader(self) -> DynamicIl2CppReader | None:
+        backend = self._reader.backend
+        if backend is None or not backend.is_alive():
+            self._worker_backend = None
+            self._worker_dyn = None
+            return None
+        if backend is not self._worker_backend or self._worker_dyn is None:
+            self._worker_backend = backend
+            self._worker_dyn = DynamicIl2CppReader(backend, stop_fn=self._stop_event.is_set)
+        return self._worker_dyn
+
+    def sync_once(self) -> bool:
+        """执行一次后台大厅反射读取并更新 wb_state 缓存快照。"""
+        if self._stop_event.is_set():
+            return False
+        if self._in_battle_event.is_set():
+            _publish_lobby_snapshot(self._wb_state, read_ok=True, screen="battle")
+            return False
+
+        dyn = self._ensure_worker_reader()
+        if dyn is None:
+            return False
+
+        self._wb_state.set_missions_loading(True)
+        base_map = self._mm_reader.card_base_map() if self._mm_reader is not None else {}
+        hash_map = self._mm_reader.card_hash_map() if self._mm_reader is not None else None
+        base_of = (lambda cid: base_map.get(cid, cid)) if base_map else None
+
+        def _read_decks() -> list[Any]:
+            decks = dyn.read_decks(base_of=base_of, hash_of=hash_map) or []
+            if decks:
+                self._reader.deck_cache.update(decks)
+            return decks
+
+        return _collect_lobby_state(
+            read_decks_fn=_read_decks,
+            read_missions_fn=lambda: dyn.read_missions(master=self._mm_reader),
+            read_chest_fn=dyn.read_victory_chest,
+            wb_state=self._wb_state,
+            screen_fn=lambda: "battle" if self._in_battle_event.is_set() else "lobby",
+            error_prefix="后台大厅任务/卡组同步失败",
+            stop_event=self._stop_event,
+        )
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            self.sync_once()
+            self._stop_event.wait(self._interval_sec)
+
+
+def sync_lobby_and_step_autopilot(
+    *,
+    reader: Any,
+    wb_state: WorkbenchState,
+    actuator: ActuatorController,
+    mm_reader: Any = None,
+    lobby_driver: ZeroOcrLobbyDriver | None = None,
+    drive_lobby: bool = False,
+) -> AutopilotDecision | None:
+    """同步大厅卡组/任务/宝箱，并在「一键托管」开启且非对局状态时执行一步核验驱动。"""
+    read_decks_fn = getattr(reader, "read_lobby_decks", None)
+    read_missions_fn = getattr(reader, "read_daily_missions", None)
+    read_chest_fn = getattr(reader, "read_victory_chest", None)
+    ok = _collect_lobby_state(
+        read_decks_fn=read_decks_fn if callable(read_decks_fn) else None,
+        read_missions_fn=(lambda: read_missions_fn(master=mm_reader)) if callable(read_missions_fn) else None,
+        read_chest_fn=read_chest_fn if callable(read_chest_fn) else None,
+        wb_state=wb_state,
+        error_prefix="大厅任务/卡组同步失败",
+    )
+    if not ok:
+        return None
+    return _step_autopilot_from_cached_state(
+        wb_state=wb_state,
+        actuator=actuator,
+        lobby_driver=lobby_driver,
+        drive_lobby=drive_lobby,
+    )
 
 
 def run_advisor_loop(
@@ -101,16 +530,55 @@ def run_advisor_loop(
     no_overlay: bool = False,
     poll_ms: int = 120,
     once: bool = False,
+    missions_auto: bool = False,
+    chest_farm: bool = False,
+    chest_limit: int = 5,
+    max_games: int = 20,
+    max_consecutive_losses: int = 6,
+    remote_brain_url: str = "",
+    brain_token: str | None = None,
+    master_memory: str | None = None,
+    coords_file: str | None = None,
 ) -> None:
-    """同时拉起本地试炼台、影子参谋悬浮窗与闭环自动出牌控制器（默认关闭）。"""
+    """同时拉起本地试炼台、影子参谋悬浮窗、每日任务托管与闭环自动出牌控制器。"""
     if not headless:
         _enable_dpi_awareness()
     ensure_bundle_loaded()
+    coord_overrides = load_coord_overrides(coords_file) if coords_file else None
     deck_cards = _resolve_initial_deck(deck)
     ledger = MatchLedger(deck_list=deck_cards)
     actuator = ActuatorController()
-    wb_state = WorkbenchState(ledger=ledger, actuator=actuator)
-    server = create_workbench_server(host=host, port=port, state=wb_state)
+    if coord_overrides:
+        actuator.coords = actuator.coords.with_overrides(coord_overrides)
+    router = BrainRouter()
+    wb_state = WorkbenchState(router=router, ledger=ledger, actuator=actuator)
+
+    automation_mode = "continue_chest_farm" if chest_farm else "stop_when_missions_done"
+    wb_state.configure_missions(
+        {
+            "enabled": bool(missions_auto or chest_farm),
+            "automation_mode": automation_mode,
+            "chest_daily_limit": int(chest_limit),
+            "max_games": int(max_games),
+            "max_consecutive_losses": int(max_consecutive_losses),
+            "remote_brain_url": str(remote_brain_url or "").strip(),
+            "master_memory_path": str(master_memory or ""),
+        }
+    )
+    mm_reader, mm_info = _init_master_memory(
+        master_memory,
+        discover_local=bool((missions_auto or chest_farm) and not once),
+    )
+    wb_state.update_missions_runtime(master_memory_info=mm_info)
+
+    decision_backend: BrainBackend = _DynamicBrainBackend(router, wb_state)
+
+    server = create_workbench_server(
+        host=host,
+        port=port,
+        state=wb_state,
+        brain_token=brain_token,
+    )
     actual_host, actual_port = server.server_address
     srv_thread = threading.Thread(
         target=server.serve_forever,
@@ -119,6 +587,9 @@ def run_advisor_loop(
     )
     srv_thread.start()
     print(f"SVWB 本地中文 AI 试炼台已启动：http://{actual_host}:{actual_port}")
+    active_token = wb_state.get_brain_auth_token()
+    if active_token:
+        print(f"写接口 / 远程大脑访问令牌（Authorization: Bearer / X-Brain-Token）：{active_token}")
 
     if no_overlay:
         try:
@@ -134,15 +605,35 @@ def run_advisor_loop(
         return
 
     reader = DualClientReader()
-    router = BrainRouter()
+    in_battle_event = threading.Event()
+    lobby_stop_event = threading.Event()
+    lobby_worker = _LobbySyncWorker(
+        reader=reader,
+        wb_state=wb_state,
+        mm_reader=mm_reader,
+        interval_sec=3.0,
+        in_battle_event=in_battle_event,
+        stop_event=lobby_stop_event,
+    )
+    if not once:
+        lobby_worker.start()
+
+    lobby_driver = ZeroOcrLobbyDriver(
+        actuator.coords,
+        actuator.mouse,
+        emergency_stop=actuator.mouse.is_emergency_stopped,
+        state_reader=wb_state.get_lobby_snapshot,
+    )
     view_model = AdvisorViewModel()
     overlay = ShadowAdvisorOverlay(view_model=view_model, headless=headless)
     sleep_sec = max(0.02, float(poll_ms) / 1000.0)
     last_attach_try = 0.0
     last_scan_try = 0.0
+    last_lobby_step = 0.0
     last_spec_sig: str | None = None
     last_decision: Any = None
     last_action_desc: dict[str, Any] | None = None
+    match_result_recorded = False
 
     def _poll_latest_snap():
         nxt = reader.read_frame()
@@ -161,26 +652,73 @@ def run_advisor_loop(
                     hwnd = _find_game_hwnd(sess.pid)
                     if hwnd:
                         try:
-                            actuator.coords = BoardCoordMapper.from_hwnd(hwnd)
+                            actuator.coords = BoardCoordMapper.from_hwnd(
+                                hwnd,
+                                overrides=coord_overrides,
+                            )
+                            lobby_driver.coords = actuator.coords
                         except Exception:
                             pass
 
-            # 2. 附着后若尚无对局根指针，节流执行零注入只读堆扫描
+            # 2. 读取当前帧并先完成终局记账，再在无活跃对局或终局态节流扫描下一局根指针
+            frame = reader.read_frame()
+            match_result_recorded = update_battle_lifecycle_state(
+                frame,
+                wb_state,
+                in_battle_event=in_battle_event,
+                match_result_recorded=match_result_recorded,
+            )
+            is_ended_frame = frame is not None and (
+                frame.phase == "ended" or frame.me_result in (1, 2)
+            )
             if (
                 reader.session is not None
-                and not reader.root_address
-                and not reader.me_mpo_address
                 and not once
+                and (
+                    (not reader.root_address and not reader.me_mpo_address and not reader.battle_view_server_data_address)
+                    or is_ended_frame
+                )
                 and (now - last_scan_try >= 3.0)
             ):
                 last_scan_try = now
-                reader.discover_battle_roots(max_scan_mb=256, timeout_sec=1.5)
+                if reader.discover_battle_roots(max_scan_mb=256, timeout_sec=1.5):
+                    frame = reader.read_frame()
+                    match_result_recorded = update_battle_lifecycle_state(
+                        frame,
+                        wb_state,
+                        in_battle_event=in_battle_event,
+                        match_result_recorded=match_result_recorded,
+                    )
+                    is_ended_frame = frame is not None and (
+                        frame.phase == "ended" or frame.me_result in (1, 2)
+                    )
 
-            frame = reader.read_frame()
+            # 2.5 非阻塞大厅托管：无对局或刚终局时读取后台缓存快照推进任务/续排
+            if (
+                (frame is None or is_ended_frame)
+                and reader.session is not None
+                and not once
+                and wb_state.is_missions_enabled()
+                and (now - last_lobby_step >= 3.0)
+            ):
+                last_lobby_step = now
+                _step_autopilot_from_cached_state(
+                    wb_state=wb_state,
+                    actuator=actuator,
+                    lobby_driver=lobby_driver,
+                    drive_lobby=(not headless),
+                )
+
+            mission_info = wb_state.overlay_mission_info_snapshot()
             if frame is None:
-                state = view_model.update_from_snapshot(None, None)
+                state = view_model.update_from_snapshot(
+                    None,
+                    None,
+                    mission_info=mission_info,
+                )
             else:
                 snap = ledger.ingest_frame(frame)
+
                 if snap.mid_match_degraded and actuator.is_enabled:
                     actuator.disable("检测到中途接入降级态，自动锁定只读参谋")
 
@@ -202,7 +740,7 @@ def run_advisor_loop(
                             opp_rev = dict(
                                 Counter(int(c) for c in (opp_spec.get("revealed") or []))
                             )
-                            decision = router.decide(
+                            decision = decision_backend.decide(
                                 game,
                                 my_deck_cards=my_deck,
                                 my_class=my_class,
@@ -219,7 +757,11 @@ def run_advisor_loop(
                             last_action_desc = action_desc
                         except Exception as exc:  # pragma: no cover - 实机异常容错
                             _LOGGER.warning("实时推演跳过本帧：%s", exc)
-                state = view_model.update_from_snapshot(snap, decision)
+                state = view_model.update_from_snapshot(
+                    snap,
+                    decision,
+                    mission_info=mission_info,
+                )
                 if actuator.is_enabled and not headless:
                     if snap.desync_need_cancel:
                         actuator.mouse.right_click_cancel()
@@ -239,6 +781,7 @@ def run_advisor_loop(
     except KeyboardInterrupt:
         pass
     finally:
+        lobby_worker.stop(timeout=1.0)
         actuator.close()
         overlay.close()
         server.shutdown()
@@ -255,6 +798,15 @@ def main(argv: list[str] | None = None) -> None:
         no_overlay=args.no_overlay,
         poll_ms=args.poll_ms,
         once=args.once,
+        missions_auto=args.missions_auto,
+        chest_farm=args.chest_farm,
+        chest_limit=args.chest_limit,
+        max_games=args.max_games,
+        max_consecutive_losses=args.max_consecutive_losses,
+        remote_brain_url=args.remote_brain_url,
+        brain_token=args.brain_token,
+        master_memory=args.master_memory,
+        coords_file=args.coords_file,
     )
 
 

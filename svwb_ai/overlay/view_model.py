@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from svwb_ai.brain.router import BrainDecision, TurnStepAdvice
 from svwb_ai.observer.ledger import LedgerSnapshot
@@ -10,6 +11,18 @@ from svwb_ai.observer.ledger import LedgerSnapshot
 MID_MATCH_DEGRADED_BANNER = "中途接入 · 近似参谋（下一局自动恢复完整记牌与代打解锁）"
 DESYNC_FRIENDLY_PROMPT = "请完成或右键取消当前选择"
 STANDBY_PHASES = frozenset({"", "idle", "lobby", "none", "title"})
+MissionUiState = Literal["loading", "empty", "error", "normal"]
+
+
+@dataclass(frozen=True, slots=True)
+class MissionOverlayInfo:
+    """悬浮窗每日任务、宝箱续打、卡组同步与风控告警的强类型状态载荷。"""
+
+    ui_state: MissionUiState = "empty"
+    mission_summary: str = ""
+    chest_farm_text: str = ""
+    deck_sync_hint: str = ""
+    guard_alert: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,6 +59,12 @@ class OverlayRenderState:
     mid_match_degraded: bool = False
     desync_need_cancel: bool = False
     actuator_locked: bool = False
+    mission_ui_state: MissionUiState = "empty"
+    mission_info: MissionOverlayInfo = field(default_factory=MissionOverlayInfo)
+    mission_summary: str = ""
+    chest_farm_text: str = ""
+    deck_sync_hint: str = ""
+    guard_alert: str = ""
 
 
 def _step_signature(step: TurnStepAdvice) -> tuple[int, str]:
@@ -175,8 +194,62 @@ class AdvisorViewModel:
         self,
         snap: LedgerSnapshot | None,
         decision: BrainDecision | None,
+        mission_info: MissionOverlayInfo | None = None,
+        *,
+        mission_summary: str | None = None,
+        chest_farm_text: str | None = None,
+        deck_sync_hint: str | None = None,
+        guard_alert: str | None = None,
     ) -> OverlayRenderState:
-        """根据最新记账快照与精算决策计算悬浮窗渲染状态。"""
+        """根据最新记账快照、精算决策与结构化任务信息计算悬浮窗渲染状态。"""
+        if mission_info is not None:
+            resolved = MissionOverlayInfo(
+                ui_state=mission_info.ui_state,
+                mission_summary=str(
+                    mission_info.mission_summary if mission_summary is None else (mission_summary or "")
+                ),
+                chest_farm_text=str(
+                    mission_info.chest_farm_text if chest_farm_text is None else (chest_farm_text or "")
+                ),
+                deck_sync_hint=str(
+                    mission_info.deck_sync_hint if deck_sync_hint is None else (deck_sync_hint or "")
+                ),
+                guard_alert=str(
+                    mission_info.guard_alert if guard_alert is None else (guard_alert or "")
+                ),
+            )
+        else:
+            m_sum = str(mission_summary or "")
+            c_txt = str(chest_farm_text or "")
+            d_hint = str(deck_sync_hint or "")
+            g_alert = str(guard_alert or "")
+            # guard_alert 属于风控熔断告警，与任务同步错误 ui_state="error" 严格分离
+            inferred_state: MissionUiState = "normal" if (m_sum or c_txt or d_hint) else "empty"
+            resolved = MissionOverlayInfo(
+                ui_state=inferred_state,
+                mission_summary=m_sum,
+                chest_farm_text=c_txt,
+                deck_sync_hint=d_hint,
+                guard_alert=g_alert,
+            )
+
+        state = self._compute_base_state(snap, decision)
+        return replace(
+            state,
+            mission_ui_state=resolved.ui_state,
+            mission_info=resolved,
+            mission_summary=resolved.mission_summary,
+            chest_farm_text=resolved.chest_farm_text,
+            deck_sync_hint=resolved.deck_sync_hint,
+            guard_alert=resolved.guard_alert,
+        )
+
+    def _compute_base_state(
+        self,
+        snap: LedgerSnapshot | None,
+        decision: BrainDecision | None,
+    ) -> OverlayRenderState:
+        """计算核心对局/待命渲染状态。"""
         if snap is None or snap.phase in STANDBY_PHASES or not snap.live_spec_dict:
             self._active_turn = None
             self._planned_steps = []

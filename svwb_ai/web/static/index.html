@@ -36,6 +36,11 @@
     </div>
   </header>
 
+  <nav class="nav-tabs" aria-label="功能分区">
+    <button id="tabBtnArena" class="nav-tab active" type="button" data-tab="arena">对战试炼 &amp; 参谋</button>
+    <button id="tabBtnMissions" class="nav-tab" type="button" data-tab="missions">每日任务 &amp; 刷宝箱托管</button>
+  </nav>
+
   <section id="importDrawer" class="import-drawer hidden">
     <div class="drawer-inner">
       <div class="drawer-head">
@@ -53,7 +58,7 @@
     </div>
   </section>
 
-  <main class="workspace">
+  <main id="arenaTab" class="workspace">
     <section class="arena">
       <!-- 敌方状态栏 -->
       <div class="leader-bar opp-bar">
@@ -205,6 +210,153 @@
       </div>
     </aside>
   </main>
+
+  <section id="missionsTab" class="missions-workspace hidden">
+    <div id="missionsGuardBanner" class="guard-alert-banner hidden" role="alert">
+      <div>
+        <strong>⚠️ 自动托管已熔断暂停：</strong>
+        <span id="missionsGuardText">未触发熔断</span>
+      </div>
+      <button id="btnResetGuard" class="btn btn-warn btn-sm" type="button">解除熔断并恢复</button>
+    </div>
+
+    <div id="missionsStateStrip" class="state-strip state-empty">
+      <div class="state-strip-left">
+        <span id="missionsStateBadge" class="state-pill">待同步</span>
+        <span id="missionsStateText">尚未检测到每日任务（请启动游戏进入大厅，或点击试算调度）</span>
+      </div>
+      <div class="state-strip-actions">
+        <button id="btnRefreshMissions" class="btn btn-secondary btn-sm" type="button">刷新状态</button>
+        <button id="btnPlanMissions" class="btn btn-primary btn-sm" type="button">生成调度计划</button>
+      </div>
+    </div>
+
+    <div class="missions-grid">
+      <div class="missions-main-col">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>每日任务与智能调度表（零 OCR 内存直读）</h2>
+            <span id="missionsCountBadge" class="model-badge">0 项任务</span>
+          </div>
+
+          <div id="missionsLoadingCard" class="ui-state-box ui-loading hidden">
+            正在读取游戏内存与 MasterMemory 主数据表，请稍候…
+          </div>
+          <div id="missionsErrorCard" class="ui-state-box ui-error hidden">
+            <span id="missionsErrorMsg">读取失败</span>
+          </div>
+          <div id="missionsEmptyCard" class="ui-state-box ui-empty">
+            当前未同步到每日任务。请启动国服或 Steam 客户端并进入主大厅，系统将通过只读内存反射自动识别。
+          </div>
+
+          <div id="missionsTableWrap" class="table-wrap hidden">
+            <table class="missions-table">
+              <thead>
+                <tr>
+                  <th>任务内容</th>
+                  <th>进度</th>
+                  <th>换任务建议</th>
+                  <th>匹配卡组</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="missionsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>实机大厅缓存卡组（DeckInfoList）</h2>
+            <span id="liveDecksBadge" class="model-badge">未同步</span>
+          </div>
+          <p id="liveDecksStateText" class="muted">等待读取账号大厅卡组缓存…</p>
+          <div id="liveDecksList" class="live-decks-list"></div>
+        </div>
+      </div>
+
+      <aside class="missions-side-col">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>托管模式 &amp; 无限天梯刷宝箱</h2>
+            <span id="missionsModeBadge" class="model-badge">清完即停</span>
+          </div>
+
+          <label class="ack-row">
+            <input id="missionsEnabled" type="checkbox" />
+            <span>启用每日任务全自动托管（默认排无限天梯）</span>
+          </label>
+
+          <div class="mode-selector">
+            <label class="mode-option">
+              <input type="radio" name="missionsMode" value="stop_when_missions_done" checked />
+              <div>
+                <strong>清完即停（默认）</strong>
+                <p>完成所有可自动清理任务并领奖后自动停机并输出汇总</p>
+              </div>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="missionsMode" value="continue_chest_farm" />
+              <div>
+                <strong>清完续打无限天梯刷宝箱</strong>
+                <p>任务清完后切至最高胜率主力卡组继续排位刷宝箱 / BP</p>
+              </div>
+            </label>
+          </div>
+
+          <div class="actuator-cfg-grid">
+            <label class="ctrl-group">
+              <span>每日宝箱上限</span>
+              <input id="missionsChestLimit" type="number" min="0" max="100" value="5" />
+            </label>
+            <label class="ctrl-group">
+              <span>单次最大对局</span>
+              <input id="missionsMaxGames" type="number" min="1" max="500" value="20" />
+            </label>
+            <label class="ctrl-group">
+              <span>连败熔断阈值</span>
+              <input id="missionsMaxLosses" type="number" min="1" max="50" value="6" />
+            </label>
+          </div>
+
+          <div class="winrate-box">
+            <div class="winrate-head">
+              <span>今日宝箱进度</span>
+              <strong id="chestProgressText">0 / 5</strong>
+            </div>
+            <div class="progress-track">
+              <div id="chestProgressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="missionsDecisionText" class="muted">当前调度动作：待计算</div>
+          </div>
+
+          <div class="actuator-actions">
+            <button id="btnSaveMissionsCfg" class="btn btn-primary btn-sm" type="button">保存托管配置</button>
+          </div>
+          <p id="missionsCfgMsg" class="muted actuator-lock-msg"></p>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>远程精算大脑 &amp; 主数据配置</h2>
+            <span id="remoteBrainBadge" class="model-badge">本地直连</span>
+          </div>
+          <label class="ctrl-group stacked-ctrl">
+            <span>Remote Brain URL（留空则使用本机推理引擎）</span>
+            <input id="remoteBrainUrl" type="url" placeholder="http://127.0.0.1:8765" />
+          </label>
+          <div class="actuator-actions">
+            <button id="btnTestRemoteBrain" class="btn btn-secondary btn-sm" type="button">检测大脑连通性</button>
+          </div>
+          <p id="remoteBrainStatus" class="muted actuator-lock-msg">本机 BrainRouter 已就绪</p>
+          <div class="sub-block">
+            <h3>MasterMemory 主数据状态</h3>
+            <p id="masterMemoryStatus" class="muted">正在检测本地主数据表…</p>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
 
   <script src="/static/app.js"></script>
 </body>
