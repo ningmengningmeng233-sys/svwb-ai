@@ -483,3 +483,186 @@ def test_multi_variant_s11_spellboost_ppo_and_router_matching(tmp_path):
         spec = aces[variant_id]
         matched = router._match_trained_model_id(spec.class_id, spec.cards)
         assert matched == "u_rune_pure_spellboost_s11", f"{variant_id} matched {matched}"
+
+
+def test_arena_replay_loader_and_mixed_distill_with_cosine_and_best_val(tmp_path):
+    """验证 Arena .npz 过滤、合法动作标签平滑掩码安全、余弦退火与最佳验证集权重恢复。"""
+    from svwb_ai.rl.distill import (
+        _compute_masked_label_smoothed_ce,
+        _load_arena_replay_dataset,
+    )
+
+    rng = np.random.default_rng(202604)
+    n_total = 16
+    obs = rng.integers(0, 20, size=(n_total, OBS_V3_BYTES), dtype=np.uint8)
+    oracle = rng.integers(0, 20, size=(n_total, 256), dtype=np.uint8)
+    mask = np.zeros((n_total, ACTION_DIM), dtype=np.bool_)
+    mask[:, 0] = True
+    mask[:, 1] = True
+    mask[:, 2] = True
+    action = np.zeros(n_total, dtype=np.int16)
+    action[:10] = 1
+    action[10:] = 2
+    outcome = np.where(np.arange(n_total) % 2 == 0, 1.0, -1.0).astype(np.float32)
+    actor_class = np.array([3] * 10 + [4] * 6, dtype=np.uint8)
+    actor_rating = np.array([1700] * 6 + [1400] * 2 + [1800] * 2 + [1750] * 4 + [1500] * 2, dtype=np.int16)
+    # 故意构造 1 条非法动作（action=5 不在 mask=True 中），验证防御性过滤
+    action[0] = 5
+
+    npz_path = tmp_path / "arena_s11_replays.npz"
+    np.savez_compressed(
+        npz_path,
+        obs_v3=obs,
+        oracle=oracle,
+        mask=mask,
+        action=action,
+        outcome=outcome,
+        actor_class=actor_class,
+        actor_rating=actor_rating,
+    )
+
+    cls3 = _load_arena_replay_dataset(npz_path, min_rating=1550, filter_class=3)
+    assert cls3 is not None
+    # class 3 原始 10 条：index 0 非法动作被剔除，index 6,7 低分(<1550)被剔除 -> 剩 7 条
+    assert cls3["n"] == 7
+    assert np.all(cls3["actor_class"] == 3)
+    assert np.all(cls3["actor_rating"] >= 1550)
+    assert np.all(cls3["mask"][np.arange(cls3["n"]), cls3["action"]])
+
+    all_cls = _load_arena_replay_dataset(npz_path, min_rating=1550, filter_class=None)
+    assert all_cls is not None
+    # class 4 额外保留 4 条 >=1550 -> 共 11 条
+    assert all_cls["n"] == 11
+
+    # 校验 masked label-smoothed CE 在非法位为 -inf/-1e38 时有限且非法位梯度严格为 0
+    logits = torch.full((4, ACTION_DIM), -1e38, dtype=torch.float32, requires_grad=True)
+    legal_mask = torch.zeros((4, ACTION_DIM), dtype=torch.bool)
+    legal_mask[:, :3] = True
+    masked_logits = torch.where(legal_mask, torch.zeros_like(logits), logits)
+    loss_ce = _compute_masked_label_smoothed_ce(
+        masked_logits,
+        torch.tensor([0, 1, 2, 1], dtype=torch.long),
+        legal_mask,
+        eps=0.05,
+    )
+    assert torch.isfinite(loss_ce)
+    loss_ce.backward()
+    assert logits.grad is not None
+    assert torch.all(logits.grad[:, 3:] == 0.0)
+
+    # 420 条 Teacher 样本 + Arena 混合蒸馏 + 3 epoch 验证集择优 + 余弦退火
+    n_teacher = 420
+    t_mask = np.zeros((n_teacher, ACTION_DIM), dtype=np.bool_)
+    t_mask[:, :4] = True
+    teacher_batch = {
+        "n": n_teacher,
+        "obs_v3": rng.integers(0, 20, size=(n_teacher, OBS_V3_BYTES), dtype=np.uint8),
+        "oracle": rng.integers(0, 20, size=(n_teacher, 256), dtype=np.uint8),
+        "mask": t_mask,
+        "q": rng.normal(size=(n_teacher, ACTION_DIM)).astype(np.float32),
+        "outcome": np.ones(n_teacher, dtype=np.float32),
+        "value": np.zeros(n_teacher, dtype=np.float32),
+    }
+    out_pt = tmp_path / "distill_arena_best.pt"
+    _train_distill_model(
+        teacher_batch,
+        DistillConfig(
+            epochs=3,
+            batch_size=64,
+            d_model=64,
+            n_layers=1,
+            nhead=4,
+            use_discrete_hand_emb=True,
+            amp=False,
+            device="cpu",
+            arena_bc_weight=0.35,
+            cosine_lr=True,
+            select_best_val=True,
+        ),
+        out_pt,
+        tag="unit_arena_mix",
+        arena_batch=cls3,
+    )
+    assert out_pt.is_file()
+    payload = torch.load(out_pt, map_location="cpu", weights_only=False)
+    extra = payload["extra"]
+    assert extra["arena_samples"] == 7
+    assert extra["select_best_val"] is True
+    assert extra["cosine_lr"] is True
+    assert 1 <= int(extra["best_epoch"]) <= 3
+    assert np.isfinite(float(extra["best_val_loss"]))
+
+
+def test_ppo_cosine_lr_and_best_ckpt_selection(tmp_path):
+    """验证 PPO 余弦学习率与 best-pfsp_wr 检查点跟踪元数据。"""
+    net = EntityActionNet(
+        vocab_size=1024,
+        d_model=64,
+        n_layers=1,
+        nhead=4,
+        use_discrete_hand_emb=True,
+    )
+    init_pt = tmp_path / "init.pt"
+    spar_pt = tmp_path / "spar.pt"
+    net.save_checkpoint(init_pt)
+    net.save_checkpoint(spar_pt)
+
+    out_pt = run_stage_b_ppo_league(
+        "sword_midrange",
+        init_ckpt=init_pt,
+        sparring_ckpt=spar_pt,
+        cfg=PPOConfig(
+            num_envs=6,
+            rollout_steps=8,
+            total_updates=4,
+            minibatch_size=16,
+            ppo_epochs=1,
+            threads=2,
+            device="cpu",
+            amp=False,
+            out_dir=tmp_path / "ppo_cos",
+            save_onnx=False,
+            cosine_lr=True,
+            min_lr_ratio=0.15,
+            select_best_ckpt=True,
+        ),
+    )
+    assert out_pt.is_file()
+    extra = torch.load(out_pt, map_location="cpu", weights_only=False)["extra"]
+    assert extra["cosine_lr"] is True
+    assert 1 <= int(extra["best_update"]) <= 4
+    assert 0.0 <= float(extra["best_pfsp_wr"]) <= 1.0
+    assert 0.0 <= float(extra["final_pfsp_wr"]) <= 1.0
+    assert isinstance(extra["selected_best_ckpt"], bool)
+
+
+def test_sylva_spell_s11_router_fallback_and_own_model_preference(tmp_path):
+    """验证 u_rune_sylva_spell_s11 无专属模型时平滑兜底兄弟模型，有专属 PASSED 模型时立即优先使用。"""
+    from svwb_ai.brain.router import BrainRouter
+    from svwb_ai.decks import DeckRegistry
+
+    reg = DeckRegistry.default()
+    aces = reg.ace_decks()
+    assert "u_rune_sylva_spell_s11" in aces
+    sylva = aces["u_rune_sylva_spell_s11"]
+
+    dummy_net = EntityActionNet(vocab_size=1024, d_model=64, n_layers=1, nhead=4)
+    models_dir = tmp_path / "models"
+
+    # 1. 仅存在 u_rune_pure_spellboost_s11（PASSED）时，Sylva 兜底路由至该兄弟模型
+    pure_dir = models_dir / "u_rune_pure_spellboost_s11"
+    pure_dir.mkdir(parents=True)
+    dummy_net.save_checkpoint(pure_dir / "model.pt")
+    (pure_dir / "eval_report.json").write_text(json.dumps({"passed": True}), encoding="utf-8")
+
+    router_fb = BrainRouter(registry=reg, models_dir=models_dir, threads=1)
+    assert router_fb._match_trained_model_id(sylva.class_id, sylva.cards) == "u_rune_pure_spellboost_s11"
+
+    # 2. 一旦 u_rune_sylva_spell_s11 拥有自身 PASSED 模型，立即优先命中自身
+    sylva_dir = models_dir / "u_rune_sylva_spell_s11"
+    sylva_dir.mkdir(parents=True)
+    dummy_net.save_checkpoint(sylva_dir / "model.pt")
+    (sylva_dir / "eval_report.json").write_text(json.dumps({"passed": True}), encoding="utf-8")
+
+    router_own = BrainRouter(registry=reg, models_dir=models_dir, threads=1)
+    assert router_own._match_trained_model_id(sylva.class_id, sylva.cards) == "u_rune_sylva_spell_s11"

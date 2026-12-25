@@ -51,6 +51,16 @@ _MODE_TYPE_CN: dict[str, str] = {
     "combo": "连击",
 }
 
+# 同体系跨变体平滑兜底分组：优先命中自身已训练模型；自身尚未训练时，允许复用同组已过门禁的兄弟模型
+_CROSS_VARIANT_FALLBACK_GROUPS: tuple[tuple[str, ...], ...] = (
+    (
+        "u_rune_sylva_spell_s11",
+        "u_rune_atao_spellboost_s11",
+        "u_rune_pure_spellboost_s11",
+        "u_rune_water_dragon_sb_s11",
+    ),
+)
+
 
 class InferenceEngineLike(Protocol):
     """本地推理引擎最小鸭子类型协议（兼容 LocalInferenceEngine、ONNX 封装与测试桩）。"""
@@ -417,6 +427,7 @@ class BrainRouter:
             norm_cards,
             threshold=self._ace_threshold,
         )
+        matched_ace_id = best_id
         # 优先保留命中且本地有权重/已注册的 Ace；同时扫描已训练的 Meta 构筑（如剑宗增幅）
         best_has_model = best_id is not None and (
             best_id in self._net_servers
@@ -428,6 +439,7 @@ class BrainRouter:
             best_sim = 0.0
 
         candidates = list(self._reg.ace_decks().values()) + list(self._reg.meta_archetypes())
+        spec_by_id = {spec.id: spec for spec in candidates}
         seen_ids: set[str] = set()
         for spec in candidates:
             if spec.id in seen_ids or spec.class_id != cls_id:
@@ -444,6 +456,36 @@ class BrainRouter:
             if sim >= self._ace_threshold and sim > best_sim:
                 best_sim = sim
                 best_id = spec.id
+
+        # 若自身尚未训练模型且余弦未达默认阈值，则在同一体系变体组内寻找已过门禁的兄弟模型兜底
+        if best_id is None and matched_ace_id is not None:
+            for group in _CROSS_VARIANT_FALLBACK_GROUPS:
+                if matched_ace_id not in group:
+                    continue
+                sib_best_id: str | None = None
+                sib_best_sim = -1.0
+                for sib_id in group:
+                    if sib_id == matched_ace_id:
+                        continue
+                    sib_spec = spec_by_id.get(sib_id)
+                    if sib_spec is None or sib_spec.class_id != cls_id:
+                        continue
+                    has_sib_model = (
+                        sib_id in self._net_servers
+                        or sib_id in self._engines
+                        or self._find_model_file(sib_id) is not None
+                    )
+                    if not has_sib_model:
+                        continue
+                    if sib_id not in self._engines and self._model_gate_failed(sib_id):
+                        continue
+                    sim = _cosine_multiset(norm_cards, sib_spec.cards)
+                    if sim > sib_best_sim:
+                        sib_best_sim = sim
+                        sib_best_id = sib_id
+                if sib_best_id is not None:
+                    best_id = sib_best_id
+                    break
         return best_id
 
     def _resolve_model(

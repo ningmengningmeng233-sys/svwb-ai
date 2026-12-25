@@ -41,6 +41,11 @@ def register_and_build_job(
     custom_decks_file: Path | str = DEFAULT_CUSTOM_DECKS_PATH,
     out_config_path: Path | str | None = None,
     use_discrete_hand_emb: bool = False,
+    arena_replay_npz: Path | str | None = None,
+    arena_bc_weight: float | None = None,
+    arena_min_rating: int | None = None,
+    cosine_lr: bool = True,
+    select_best: bool = True,
 ) -> tuple[str, dict[str, Any], Path]:
     """解析内置 ID 或任意卡组码，写入 custom_decks.json 并生成 Colab 训练配置 JSON。"""
     registry = DeckRegistry.default()
@@ -85,6 +90,11 @@ def register_and_build_job(
         preset=preset,
         custom_decks_file=custom_decks_file,
         use_discrete_hand_emb=bool(use_discrete_hand_emb),
+        arena_replay_npz=arena_replay_npz,
+        arena_bc_weight=arena_bc_weight,
+        arena_min_rating=arena_min_rating,
+        cosine_lr=bool(cosine_lr),
+        select_best=bool(select_best),
     )
     cfg_path = (
         Path(out_config_path)
@@ -112,6 +122,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="启用 V5 离散手牌费用/增幅/可用性与当前可用 PP 嵌入",
     )
+    parser.add_argument(
+        "--arena-replay-npz",
+        default=None,
+        help="显式指定 SV AiRENA S11 顶级对局 .npz 数据集路径",
+    )
+    parser.add_argument("--arena-bc-weight", type=float, default=None)
+    parser.add_argument("--arena-min-rating", type=int, default=None)
+    parser.add_argument("--no-cosine-lr", action="store_true", help="关闭余弦退火学习率")
+    parser.add_argument("--no-select-best", action="store_true", help="关闭最佳检查点择优")
     args = parser.parse_args(argv)
 
     deck_id, _job_cfg, cfg_path = register_and_build_job(
@@ -121,6 +140,11 @@ def main(argv: list[str] | None = None) -> int:
         custom_decks_file=Path(args.custom_decks_file),
         out_config_path=Path(args.out_config) if args.out_config else None,
         use_discrete_hand_emb=bool(args.discrete_hand_emb),
+        arena_replay_npz=args.arena_replay_npz,
+        arena_bc_weight=args.arena_bc_weight,
+        arena_min_rating=args.arena_min_rating,
+        cosine_lr=not bool(args.no_cosine_lr),
+        select_best=not bool(args.no_select_best),
     )
     print(f"已就绪卡组 `{deck_id}`，Colab 训练任务配置已写入：{cfg_path}")
     return 0

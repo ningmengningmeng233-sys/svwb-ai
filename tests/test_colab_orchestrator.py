@@ -211,3 +211,135 @@ def test_validate_downloaded_model_pack_accepts_complete_and_rejects_invalid(tmp
     (failed_gate / "eval_report.json").write_text(json.dumps(bad_report), encoding="utf-8")
     with pytest.raises(ValueError):
         validate_downloaded_model_pack(failed_gate)
+
+
+def test_build_colab_bundle_excludes_npz_pt_onnx_and_wires_arena_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from svwb_ai.colab_pipeline import remote_worker
+    from svwb_ai.colab_pipeline.orchestrator import build_colab_bundle, build_colab_job_config
+    from svwb_ai.rl.gates import GateReport
+    from svwb_ai import train_deck
+
+    # 1. 验证 build_colab_bundle 严格排除 data/ 下的 .npz / .pt / .onnx，防止撑爆 12 MB 上限
+    fake_repo = tmp_path / "repo_npz"
+    (fake_repo / "svwb_ai").mkdir(parents=True)
+    (fake_repo / "svwb_ai" / "__init__.py").write_text("# init\n", encoding="utf-8")
+    (fake_repo / "data" / "decks").mkdir(parents=True)
+    (fake_repo / "data" / "decks" / "ace_decks.json").write_text("{}", encoding="utf-8")
+    (fake_repo / "data" / "decks" / "arena_s11_replays.npz").write_bytes(b"NPZ" * 1024)
+    (fake_repo / "data" / "decks" / "tmp_weights.pt").write_bytes(b"PT" * 512)
+    (fake_repo / "data" / "decks" / "tmp_weights.onnx").write_bytes(b"ONNX" * 512)
+
+    out_tar = tmp_path / "bundle_no_npz.tar.gz"
+    build_colab_bundle(out_tar, deck_specs=["u_rune_sylva_spell_s11"], repo_root=fake_repo)
+    with tarfile.open(out_tar, "r:gz") as tf:
+        names = tf.getnames()
+    assert "data/decks/ace_decks.json" in names
+    assert not any(n.endswith((".npz", ".pt", ".onnx")) for n in names)
+
+    # 2. 验证 build_colab_job_config 与 train_deck 端到端透传 arena / lr / select-best 参数
+    job_default = build_colab_job_config(["u_rune_sylva_spell_s11"], preset="fast")
+    assert job_default["arena_replay_npz"] is None
+    assert job_default["cosine_lr"] is True
+    assert job_default["select_best"] is True
+    assert "--arena-replay-npz" not in job_default["remote_command"]
+    assert "--no-cosine-lr" not in job_default["remote_command"]
+    assert "--no-select-best" not in job_default["remote_command"]
+
+    job_arena = build_colab_job_config(
+        ["u_rune_sylva_spell_s11"],
+        preset="full",
+        use_discrete_hand_emb=True,
+        arena_replay_npz="/content/arena_s11_replays.npz",
+        arena_bc_weight=0.4,
+        arena_min_rating=1600,
+        cosine_lr=False,
+        select_best=False,
+    )
+    cmd = job_arena["remote_command"]
+    assert "--arena-replay-npz /content/arena_s11_replays.npz" in cmd
+    assert "--arena-bc-weight 0.4" in cmd
+    assert "--arena-min-rating 1600" in cmd
+    assert "--no-cosine-lr" in cmd
+    assert "--no-select-best" in cmd
+    assert job_arena["arena_replay_npz"] == "/content/arena_s11_replays.npz"
+    assert job_arena["cosine_lr"] is False
+    assert job_arena["select_best"] is False
+
+    out_cfg = tmp_path / "job_arena.json"
+    rc_td = train_deck.main(
+        [
+            "--deck",
+            "u_rune_sylva_spell_s11",
+            "--preset",
+            "fast",
+            "--arena-replay-npz",
+            "data/decks/arena_s11_replays.npz",
+            "--arena-bc-weight",
+            "0.25",
+            "--arena-min-rating",
+            "1650",
+            "--no-cosine-lr",
+            "--no-select-best",
+            "--out-config",
+            str(out_cfg),
+        ]
+    )
+    assert rc_td == 0
+    saved = json.loads(out_cfg.read_text(encoding="utf-8"))
+    assert "--arena-replay-npz data/decks/arena_s11_replays.npz" in saved["remote_command"]
+    assert "--arena-bc-weight 0.25" in saved["remote_command"]
+    assert "--arena-min-rating 1650" in saved["remote_command"]
+    assert "--no-cosine-lr" in saved["remote_command"]
+    assert "--no-select-best" in saved["remote_command"]
+
+    # 3. 验证 remote_worker CLI 解析并透传到 run_remote_training（显式传入才启用）
+    captured: dict[str, object] = {}
+
+    def _fake_run(**kwargs):
+        captured.update(kwargs)
+        return {
+            "u_rune_sylva_spell_s11": GateReport(
+                deck_id="u_rune_sylva_spell_s11",
+                passed=True,
+                legality_errors=0,
+                legality_games=10,
+                lethal_pass_rate=1.0,
+                lethal_solved=1,
+                lethal_total=1,
+                tactical_top1=1.0,
+                tactical_q_regret=0.0,
+                tactical_total=1,
+                candidate_winrate=0.6,
+                baseline_winrate=0.5,
+                winrate_delta=0.1,
+                crn_games=10,
+                latency_ms_p95=10.0,
+                details={},
+            )
+        }
+
+    monkeypatch.setattr(remote_worker, "run_remote_training", _fake_run)
+    rc_rw = remote_worker.main(
+        [
+            "--decks",
+            "u_rune_sylva_spell_s11",
+            "--skip-build",
+            "--arena-replay-npz",
+            "data/decks/arena_s11_replays.npz",
+            "--arena-bc-weight",
+            "0.45",
+            "--arena-min-rating",
+            "1600",
+            "--no-cosine-lr",
+            "--no-select-best",
+        ]
+    )
+    assert rc_rw == 0
+    assert captured["arena_replay_npz"] == "data/decks/arena_s11_replays.npz"
+    assert captured["arena_bc_weight"] == 0.45
+    assert captured["arena_min_rating"] == 1600
+    assert captured["cosine_lr"] is False
+    assert captured["select_best"] is False

@@ -1,4 +1,4 @@
-"""SV AiRENA (sv-ai-arena.dev) S11 高分构筑同步、复盘分析与 OpenAPI 对战客户端。"""
+"""SV AiRENA (sv-ai-arena.dev) S11 高分构筑同步、状态动作桥接、大师复盘采集与 OpenAPI 对战客户端。"""
 
 from __future__ import annotations
 
@@ -11,11 +11,29 @@ from svwb_ai.arena.client import (
 )
 
 if TYPE_CHECKING:
+    from svwb_ai.arena.live_bot import ArenaGameResult, ArenaLiveBot
+    from svwb_ai.arena.replay_dataset import (
+        DEFAULT_REPLAY_NPZ_PATH,
+        ReplayHarvestStats,
+        harvest_s11_replay_dataset,
+    )
+    from svwb_ai.arena.state_bridge import (
+        ArenaStateBridge,
+        ReplayHistoryTracker,
+        UnsupportedArenaStateError,
+        build_card_name_lookup_from_spectate,
+        game_state_to_live_spec,
+        map_swb_action_to_arena_submit,
+        recover_replay_action,
+        spectate_frame_to_live_spec,
+    )
     from svwb_ai.arena.sync_arena import (
         ARENA_CLASS_MAP,
         DEFAULT_SNAPSHOT_PATH,
         ArenaDeckEntry,
         ArenaReplaySummary,
+        assert_season_11,
+        is_season_11_payload,
         sync_arena_s11,
     )
 
@@ -23,10 +41,25 @@ __all__ = [
     "ARENA_CLASS_MAP",
     "ArenaApiError",
     "ArenaDeckEntry",
+    "ArenaGameResult",
+    "ArenaLiveBot",
     "ArenaReplaySummary",
+    "ArenaStateBridge",
     "DEFAULT_ARENA_BASE_URL",
+    "DEFAULT_REPLAY_NPZ_PATH",
     "DEFAULT_SNAPSHOT_PATH",
+    "ReplayHarvestStats",
+    "ReplayHistoryTracker",
     "SvAiArenaClient",
+    "UnsupportedArenaStateError",
+    "assert_season_11",
+    "build_card_name_lookup_from_spectate",
+    "game_state_to_live_spec",
+    "harvest_s11_replay_dataset",
+    "is_season_11_payload",
+    "map_swb_action_to_arena_submit",
+    "recover_replay_action",
+    "spectate_frame_to_live_spec",
     "sync_arena_s11",
 ]
 
@@ -35,7 +68,31 @@ _SYNC_EXPORTS = {
     "ArenaDeckEntry",
     "ArenaReplaySummary",
     "DEFAULT_SNAPSHOT_PATH",
+    "assert_season_11",
+    "is_season_11_payload",
     "sync_arena_s11",
+}
+
+_BRIDGE_EXPORTS = {
+    "ArenaStateBridge",
+    "ReplayHistoryTracker",
+    "UnsupportedArenaStateError",
+    "build_card_name_lookup_from_spectate",
+    "game_state_to_live_spec",
+    "map_swb_action_to_arena_submit",
+    "recover_replay_action",
+    "spectate_frame_to_live_spec",
+}
+
+_REPLAY_EXPORTS = {
+    "DEFAULT_REPLAY_NPZ_PATH",
+    "ReplayHarvestStats",
+    "harvest_s11_replay_dataset",
+}
+
+_BOT_EXPORTS = {
+    "ArenaGameResult",
+    "ArenaLiveBot",
 }
 
 
@@ -44,4 +101,16 @@ def __getattr__(name: str) -> Any:
         from svwb_ai.arena import sync_arena
 
         return getattr(sync_arena, name)
+    if name in _BRIDGE_EXPORTS:
+        from svwb_ai.arena import state_bridge
+
+        return getattr(state_bridge, name)
+    if name in _REPLAY_EXPORTS:
+        from svwb_ai.arena import replay_dataset
+
+        return getattr(replay_dataset, name)
+    if name in _BOT_EXPORTS:
+        from svwb_ai.arena import live_bot
+
+        return getattr(live_bot, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

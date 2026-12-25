@@ -186,6 +186,11 @@ def run_remote_training(
     use_discrete_hand_emb: bool = False,
     extra_train_decks: list[str] | None = None,
     distill_epochs: int | None = None,
+    arena_replay_npz: Path | str | None = None,
+    arena_bc_weight: float = 0.35,
+    arena_min_rating: int = 1550,
+    cosine_lr: bool = True,
+    select_best: bool = True,
 ) -> dict[str, GateReport]:
     """在 Colab GPU 上执行全套 Stage A -> Stage B -> Stage C 训练与产物打包。"""
     root = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
@@ -210,6 +215,13 @@ def run_remote_training(
     b_updates = int(ppo_updates if ppo_updates is not None else p["ppo_updates"])
     b_envs = int(num_envs if num_envs is not None else p["num_envs"])
     c_pairs = int(crn_pairs if crn_pairs is not None else p["crn_pairs"])
+
+    resolved_arena_npz: Path | None = None
+    if arena_replay_npz is not None and str(arena_replay_npz).strip():
+        cand_npz = Path(str(arena_replay_npz).strip())
+        if not cand_npz.is_absolute() and not cand_npz.is_file() and (root / cand_npz).is_file():
+            cand_npz = root / cand_npz
+        resolved_arena_npz = cand_npz
 
     reports: dict[str, GateReport] = {}
     for deck_id in decks:
@@ -239,6 +251,11 @@ def run_remote_training(
             amp=True,
             sparring_ckpt=shared_sparring_pt,
             extra_train_decks=tuple(extra_train_decks or ()),
+            arena_replay_npz=resolved_arena_npz,
+            arena_bc_weight=float(arena_bc_weight),
+            arena_min_rating=int(arena_min_rating),
+            cosine_lr=bool(cosine_lr),
+            select_best_val=bool(select_best),
         )
         stage_a_pt, returned_sparring = run_stage_a_distillation(deck_id, distill_cfg)
         if not shared_sparring_pt.is_file() and returned_sparring.is_file():
@@ -254,6 +271,8 @@ def run_remote_training(
             out_dir=deck_dir,
             save_onnx=True,
             extra_train_decks=tuple(extra_train_decks or ()),
+            cosine_lr=bool(cosine_lr),
+            select_best_ckpt=bool(select_best),
         )
         best_pt = run_stage_b_ppo_league(
             deck_id=deck_id,
@@ -349,6 +368,11 @@ def run_remote_training(
             "nhead": int(nhead),
             "use_discrete_hand_emb": bool(use_discrete_hand_emb),
             "extra_train_decks": list(extra_train_decks or []),
+            "arena_replay_npz": str(resolved_arena_npz) if resolved_arena_npz is not None else None,
+            "arena_bc_weight": float(arena_bc_weight),
+            "arena_min_rating": int(arena_min_rating),
+            "cosine_lr": bool(cosine_lr),
+            "select_best": bool(select_best),
             "gpu": hw["device_name"],
         }
         (deck_dir / "eval_report.json").write_text(
@@ -402,6 +426,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="逗号分隔的联合训练同职业变体卡组 ID 列表",
     )
     parser.add_argument("--distill-epochs", type=int, default=None)
+    parser.add_argument(
+        "--arena-replay-npz",
+        default=None,
+        help="显式指定 SV AiRENA S11 顶级对局 .npz 数据集路径（未传时不自动加载）",
+    )
+    parser.add_argument("--arena-bc-weight", type=float, default=0.35)
+    parser.add_argument("--arena-min-rating", type=int, default=1550)
+    parser.add_argument("--no-cosine-lr", action="store_true", help="关闭 Stage A/B 余弦退火学习率")
+    parser.add_argument("--no-select-best", action="store_true", help="关闭 Stage A/B 最佳检查点择优")
     parser.add_argument("--repo-root", default=str(_DEFAULT_REPO_ROOT))
     parser.add_argument("--out-tar", default="/content/svwb_out.tar.gz")
     parser.add_argument("--skip-build", action="store_true")
@@ -437,6 +470,11 @@ def main(argv: list[str] | None = None) -> int:
         use_discrete_hand_emb=bool(args.discrete_hand_emb),
         extra_train_decks=extra_ids,
         distill_epochs=args.distill_epochs,
+        arena_replay_npz=args.arena_replay_npz,
+        arena_bc_weight=float(args.arena_bc_weight),
+        arena_min_rating=int(args.arena_min_rating),
+        cosine_lr=not bool(args.no_cosine_lr),
+        select_best=not bool(args.no_select_best),
     )
     summary = {k: {"passed": v.passed, "winrate_delta": v.winrate_delta} for k, v in reports.items()}
     print(json.dumps(summary, ensure_ascii=False))

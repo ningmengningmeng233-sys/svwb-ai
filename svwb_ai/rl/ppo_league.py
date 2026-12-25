@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +70,9 @@ class PPOConfig:
     save_onnx: bool = True
     extra_train_decks: tuple[str, ...] = ()
     primary_deck_weight: float = 0.60
+    cosine_lr: bool = True
+    min_lr_ratio: float = 0.15
+    select_best_ckpt: bool = True
 
 
 class HardPFSPPool:
@@ -178,6 +182,16 @@ def run_stage_b_ppo_league(
     active_opp_net: EntityActionNet = sparring_net
 
     optimizer = torch.optim.AdamW(learner.parameters(), lr=cfg.lr, weight_decay=1e-4)
+    total_u = max(1, int(cfg.total_updates))
+    scheduler = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=total_u,
+            eta_min=float(cfg.lr) * float(cfg.min_lr_ratio),
+        )
+        if cfg.cosine_lr
+        else None
+    )
 
     n_envs = max(2, int(cfg.num_envs))
     rng = np.random.default_rng(cfg.seed)
@@ -226,8 +240,13 @@ def run_stage_b_ppo_league(
 
     py_rng = random.Random(cfg.seed)
     snapshots: list[dict[str, torch.Tensor]] = []
+    wr_window: deque[float] = deque(maxlen=3)
+    best_state: dict[str, torch.Tensor] | None = None
+    best_pfsp_wr = -1.0
+    best_update = total_u
+    min_best_update = max(1, total_u // 4)
 
-    for upd in range(max(1, int(cfg.total_updates))):
+    for upd in range(total_u):
         learner.eval()
         # 按环境独立缓存轨迹（仅收集 learner_seat 数据；对手槽位全部由 GPU sparring/snapshot 驱动）
         env_obs: list[list[np.ndarray]] = [[] for _ in range(n_envs)]
@@ -476,10 +495,26 @@ def run_stage_b_ppo_league(
                     torch.nn.utils.clip_grad_norm_(learner.parameters(), 1.0)
                     optimizer.step()
 
-        total_u = max(1, int(cfg.total_updates))
+        if scheduler is not None:
+            scheduler.step()
+
+        mean_wr = float(pfsp.win_rates.mean()) if pfsp.win_rates.size else 0.5
+        wr_window.append(mean_wr)
+        rolling_wr = float(np.mean(wr_window))
+        pfsp_games = int(pfsp.counts.sum())
+        if (
+            cfg.select_best_ckpt
+            and (upd + 1) >= min_best_update
+            and pfsp_games >= 16
+            and (best_state is None or rolling_wr > best_pfsp_wr)
+        ):
+            best_pfsp_wr = rolling_wr
+            best_update = upd + 1
+            best_state = {k: v.detach().cpu().clone() for k, v in learner.state_dict().items()}
+
         if upd == 0 or (upd + 1) % 5 == 0 or (upd + 1) == total_u:
             elapsed_s = time.perf_counter() - t_ppo_start
-            mean_wr = float(pfsp.win_rates.mean()) if pfsp.win_rates.size else 0.5
+            cur_lr = float(optimizer.param_groups[0]["lr"])
             learner.eval()
             with torch.no_grad():
                 v_my_probe = learner(t_obs[: min(512, n_samples)].to(dev))["value"].float()
@@ -491,7 +526,8 @@ def run_stage_b_ppo_league(
                     v_opp_m, v_opp_s = 0.0, 0.0
             print(
                 f"[PPO {deck_id}] upd {upd + 1}/{total_u} samples={n_samples} opp_v={n_opp_samples} "
-                f"pfsp_wr={mean_wr:.3f} v_my={v_my_m:+.3f}±{v_my_s:.3f} v_opp={v_opp_m:+.3f}±{v_opp_s:.3f} "
+                f"pfsp_wr={mean_wr:.3f} roll_wr={rolling_wr:.3f} lr={cur_lr:.2e} "
+                f"v_my={v_my_m:+.3f}±{v_my_s:.3f} v_opp={v_opp_m:+.3f}±{v_opp_s:.3f} "
                 f"amp={amp_label} elapsed={elapsed_s:.1f}s",
                 flush=True,
             )
@@ -536,6 +572,34 @@ def run_stage_b_ppo_league(
                 last_idx_per_env[ei_i] = -1
                 env_opp_obs[ei_i].clear()
 
+    final_pfsp_wr = (
+        float(np.mean(wr_window))
+        if wr_window
+        else (float(pfsp.win_rates.mean()) if pfsp.win_rates.size else 0.5)
+    )
+    selected_best = False
+    if cfg.select_best_ckpt and best_state is not None and best_pfsp_wr > final_pfsp_wr:
+        learner.save_checkpoint(
+            out_dir / "stage_b_final.pt",
+            extra={
+                "deck_id": deck_id,
+                "updates": cfg.total_updates,
+                "final_pfsp_wr": final_pfsp_wr,
+            },
+        )
+        learner.load_state_dict(best_state)
+        learner.to(dev)
+        selected_best = True
+
+    recorded_best_update = best_update if best_state is not None else total_u
+    recorded_best_wr = best_pfsp_wr if best_state is not None else final_pfsp_wr
+    print(
+        f"[PPO {deck_id}] Summary: updates={total_u} selected_best={selected_best} "
+        f"best_update={recorded_best_update} best_pfsp_wr={recorded_best_wr:.3f} "
+        f"final_pfsp_wr={final_pfsp_wr:.3f} final_lr={float(optimizer.param_groups[0]['lr']):.2e}",
+        flush=True,
+    )
+
     learner.save_checkpoint(
         best_ckpt_path,
         extra={
@@ -543,6 +607,11 @@ def run_stage_b_ppo_league(
             "extra_train_decks": list(cfg.extra_train_decks or ()),
             "updates": cfg.total_updates,
             "pfsp_win_rates": pfsp.win_rates.tolist(),
+            "best_update": int(recorded_best_update),
+            "best_pfsp_wr": float(recorded_best_wr),
+            "final_pfsp_wr": float(final_pfsp_wr),
+            "selected_best_ckpt": bool(selected_best),
+            "cosine_lr": bool(cfg.cosine_lr),
         },
     )
     if cfg.save_onnx:

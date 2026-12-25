@@ -88,9 +88,10 @@ class ArenaDeckEntry:
 
 @dataclass
 class ArenaReplaySummary:
-    """高分 Arena 复盘（含 Witch / Dorothy 对局）统计摘要。"""
+    """高分 Arena S11 复盘（含 Witch / Dorothy 对局）统计摘要。"""
 
     total_replays_analyzed: int = 0
+    both_sides_supported_count: int = 0
     avg_turn_count: float = 0.0
     min_turn_count: int = 0
     max_turn_count: int = 0
@@ -135,68 +136,90 @@ def _infer_arena_deck_label(
     cards: list[int],
     agent_name: str,
     rating: int,
+    *,
+    season: int = 11,
 ) -> tuple[str, str, str]:
     """根据卡组核心卡与职业生成干净的 archetype / 中文名称 / 构筑说明。"""
     cset = set(cards)
     cls_cn = CLASS_NAMES_CN.get(class_id, f"职业{class_id}")
+    stag = f"S{int(season)}"
+    prefix = f"arena_s{int(season)}"
     if class_id == 6:
         if 10962120 in cset:
             return (
-                "arena_s11_rabbit_haven",
-                f"{cls_cn} · Arena S11 {rating}分独角兔疾驰教",
-                f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}），以奇迹独角兔、莉迪耶尔与地害轴推进斩杀。",
+                f"{prefix}_rabbit_haven",
+                f"{cls_cn} · Arena {stag} {rating}分独角兔疾驰教",
+                f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}），以奇迹独角兔、莉迪耶尔与地害轴推进斩杀。",
             )
         if 10663210 in cset or 10963210 in cset:
             return (
-                "arena_s11_prison_haven",
-                f"{cls_cn} · Arena S11 {rating}分天书纹章教",
-                f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}），围绕崇高天书、神纹誓言与伊尼西雅控制消耗。",
+                f"{prefix}_prison_haven",
+                f"{cls_cn} · Arena {stag} {rating}分天书纹章教",
+                f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}），围绕崇高天书、神纹誓言与伊尼西雅控制消耗。",
             )
         return (
-            "arena_s11_haven",
-            f"{cls_cn} · Arena S11 {rating}分高分主教",
-            f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}）。",
+            f"{prefix}_haven",
+            f"{cls_cn} · Arena {stag} {rating}分高分主教",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
         )
     if class_id == 5:
         return (
-            "arena_s11_mid_nightmare",
-            f"{cls_cn} · Arena S11 {rating}分中速控制梦魇",
-            f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}），幽冥中尉、渊底上校、徒姬与麦克米朗构成强力中后期站场。",
+            f"{prefix}_mid_nightmare",
+            f"{cls_cn} · Arena {stag} {rating}分中速控制梦魇",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}），幽冥中尉、渊底上校、徒姬与麦克米朗构成强力中后期站场。",
         )
     if class_id == 3:
+        if 11134120 in cset or 10134310 in cset:
+            return (
+                f"{prefix}_spellboost_rune",
+                f"{cls_cn} · Arena {stag} {rating}分增幅桃乐丝巫师",
+                f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}），极夜桃乐丝与华哥/增幅法术链高速展开。",
+            )
         if 10931110 in cset or 10933110 in cset:
             return (
-                "arena_s11_sephi_rune",
-                f"{cls_cn} · Arena S11 {rating}分实验体赛菲法",
-                f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}），沉溺实验体与赛菲轴融合展开。",
+                f"{prefix}_sephi_rune",
+                f"{cls_cn} · Arena {stag} {rating}分实验体赛菲法",
+                f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}），沉溺实验体与赛菲轴融合展开。",
             )
         if 10734110 in cset or 10031210 in cset:
             return (
-                "arena_s11_earth_rune",
-                f"{cls_cn} · Arena S11 {rating}分秘术甜点土法",
-                f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}），炼金炉与拉拉安瑟姆土之印体系。",
+                f"{prefix}_earth_rune",
+                f"{cls_cn} · Arena {stag} {rating}分秘术甜点土法",
+                f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}），炼金炉与拉拉安瑟姆土之印体系。",
             )
         return (
-            "arena_s11_spellboost_rune",
-            f"{cls_cn} · Arena S11 {rating}分增幅巫师",
-            f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}）。",
+            f"{prefix}_spellboost_rune",
+            f"{cls_cn} · Arena {stag} {rating}分增幅巫师",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
         )
     if class_id == 2:
         return (
-            "arena_s11_mid_sword",
-            f"{cls_cn} · Arena S11 {rating}分中速皇",
-            f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}）。",
+            f"{prefix}_mid_sword",
+            f"{cls_cn} · Arena {stag} {rating}分高分中速皇",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
+        )
+    if class_id == 1:
+        return (
+            f"{prefix}_tempo_forest",
+            f"{cls_cn} · Arena {stag} {rating}分高分节奏妖",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
+        )
+    if class_id == 4:
+        return (
+            f"{prefix}_ramp_dragon",
+            f"{cls_cn} · Arena {stag} {rating}分高分跳费龙",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
         )
     if class_id == 7:
         return (
-            "arena_s11_artifact_portal",
-            f"{cls_cn} · Arena S11 {rating}分造物超越者",
-            f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}）。",
+            f"{prefix}_artifact_portal",
+            f"{cls_cn} · Arena {stag} {rating}分高分融合造物鱼",
+            f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
         )
     return (
-        f"arena_s11_c{class_id}",
-        f"{cls_cn} · Arena S11 {rating}分高分构筑",
-        f"SV AiRENA S11 实盘构筑（{agent_name}, Elo {rating}）。",
+        f"{prefix}_c{class_id}",
+        f"{cls_cn} · Arena {stag} {rating}分高分构筑",
+        f"SV AiRENA {stag} 实盘构筑（{agent_name}, Elo {rating}）。",
     )
 
 
@@ -235,19 +258,63 @@ def _safe_int(val: Any, default: int = 0) -> int:
     return int(val)
 
 
+STRICT_S11_SEASON = 11
+
+
 def _safe_float(val: Any, default: float = 0.0) -> float:
     if val is None or isinstance(val, bool):
         return default
     return float(val)
 
 
-def _stable_arena_deck_id(agent_name: str, agent_id: str, cards: list[int]) -> str:
+def assert_season_11(payload: dict[str, Any], *, context: str = "Arena API") -> int:
+    """严格断言响应载荷所属赛季为 Season 11 (Ver 1.11.0)，任何跨赛季或畸形字段直接抛 ArenaApiError。"""
+    if not isinstance(payload, dict):
+        raise ArenaApiError(f"严禁跨版本污染 ({context}): 响应体非 dict")
+    raw_season = payload.get("season")
+    if raw_season is None:
+        return STRICT_S11_SEASON
+    if isinstance(raw_season, bool):
+        raise ArenaApiError(f"严禁跨版本污染 ({context}): 非法 season={raw_season!r}")
+    try:
+        season_val = int(raw_season)
+    except (TypeError, ValueError) as exc:
+        raise ArenaApiError(f"严禁跨版本污染 ({context}): 非法 season={raw_season!r}") from exc
+    if season_val != STRICT_S11_SEASON:
+        raise ArenaApiError(
+            f"严禁跨版本污染 ({context}): 期望 season=11，实际返回 season={season_val}"
+        )
+    return season_val
+
+
+def is_season_11_payload(payload: Any) -> bool:
+    """检查单条对局或观战载荷若携带 `season` 字段则必须严格等于 11。"""
+    if not isinstance(payload, dict):
+        return False
+    raw_season = payload.get("season")
+    if raw_season is None:
+        return True
+    if isinstance(raw_season, bool):
+        return False
+    try:
+        return int(raw_season) == STRICT_S11_SEASON
+    except (TypeError, ValueError):
+        return False
+
+
+def _stable_arena_deck_id(
+    agent_name: str,
+    agent_id: str,
+    cards: list[int],
+    *,
+    season: int = 11,
+) -> str:
     """生成不随排名波动的稳定卡组 ID（优先 agent_id 前缀，无则退回牌表指纹）。"""
     clean_aid = re.sub(r"[^a-z0-9]", "", str(agent_id or "").lower())[:8]
     if not clean_aid:
         digest = hashlib.sha256(",".join(str(c) for c in sorted(cards)).encode("utf-8")).hexdigest()
         clean_aid = digest[:8]
-    return f"arena_s11_{_slugify(agent_name)}_{clean_aid}"
+    return f"arena_s{int(season)}_{_slugify(agent_name)}_{clean_aid}"
 
 
 def filter_supported_leaderboard_decks(
@@ -257,10 +324,13 @@ def filter_supported_leaderboard_decks(
     min_rating: int = 1550,
     cosine_threshold: float = 0.92,
     max_decks: int = 10,
+    max_per_class: int | None = None,
+    season: int = 11,
     registry: DeckRegistry | None = None,
 ) -> list[ArenaDeckEntry]:
-    """筛选 100% 模拟器支持的高分 Arena 卡组并按同职业余弦相似度 >= 0.92 去重。"""
+    """筛选 100% 模拟器支持的高分 Arena 卡组并按同职业余弦相似度 >= cosine_threshold 去重。"""
     reg = registry or _build_registry_from_bundle_cards(bundle_cards)
+    per_class_counts: Counter[int] = Counter()
 
     def _sort_key(row: Any) -> tuple[int, float]:
         if not isinstance(row, dict):
@@ -305,6 +375,9 @@ def filter_supported_leaderboard_decks(
         if not is_deck_fully_supported(cls_id, raw_cards, bundle_cards, registry=reg):
             continue
 
+        if max_per_class is not None and per_class_counts[cls_id] >= int(max_per_class):
+            continue
+
         # 同职业近似卡组去重（余弦 >= cosine_threshold）
         if any(
             existing.class_id == cls_id
@@ -315,14 +388,17 @@ def filter_supported_leaderboard_decks(
 
         agent_id = str(item.get("agentId") or "")
         agent_name = str(item.get("name") or f"arena_{agent_id[:8]}")
-        archetype, cn_name, desc = _infer_arena_deck_label(cls_id, raw_cards, agent_name, rating)
-        base_id = _stable_arena_deck_id(agent_name, agent_id, raw_cards)
+        archetype, cn_name, desc = _infer_arena_deck_label(
+            cls_id, raw_cards, agent_name, rating, season=season
+        )
+        base_id = _stable_arena_deck_id(agent_name, agent_id, raw_cards, season=season)
         deck_id = base_id
         suffix = 2
         while deck_id in used_ids:
             deck_id = f"{base_id}_{suffix}"
             suffix += 1
         used_ids.add(deck_id)
+        per_class_counts[cls_id] += 1
 
         kept.append(
             ArenaDeckEntry(
@@ -427,18 +503,83 @@ def _extract_early_plays_from_spectate(
     return early_plays, has_dorothy_or_s11_sb
 
 
+def _build_s11_agent_index(
+    leaderboard_items: list[dict[str, Any]],
+    bundle_cards: dict[int, dict[str, Any]],
+    *,
+    registry: DeckRegistry | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """构建 S11 排行榜 Agent 的 agentId/name 索引，标记卡组是否 100% 受 bundle.json 支持。"""
+    reg = registry or _build_registry_from_bundle_cards(bundle_cards)
+    by_id: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
+    for item in leaderboard_items:
+        if not isinstance(item, dict):
+            continue
+        cls_id = resolve_arena_class_id(str(item.get("deckClass") or ""))
+        raw_ids = item.get("deckCardIds")
+        cards: list[int] = []
+        supported = False
+        if cls_id is not None and isinstance(raw_ids, list):
+            try:
+                cards = [int(c) for c in raw_ids if c is not None and not isinstance(c, bool)]
+                if len(cards) == len(raw_ids):
+                    supported = is_deck_fully_supported(cls_id, cards, bundle_cards, registry=reg)
+                else:
+                    cards = []
+            except (TypeError, ValueError):
+                cards = []
+        try:
+            rating = _safe_int(item.get("rating"), 0)
+        except (TypeError, ValueError):
+            rating = 0
+        aid = str(item.get("agentId") or "")
+        name = str(item.get("name") or "")
+        info = {
+            "agent_id": aid,
+            "name": name,
+            "rating": rating,
+            "class_id": cls_id,
+            "deck_cards": cards if supported else [],
+            "supported": supported,
+        }
+        if aid:
+            by_id[aid] = info
+        if name and (name not in by_name or info["rating"] > by_name[name]["rating"]):
+            by_name[name] = info
+    return by_id, by_name
+
+
+def _lookup_agent_info(
+    agent_id: Any,
+    agent_name: Any,
+    by_id: dict[str, dict[str, Any]],
+    by_name: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    aid = str(agent_id or "")
+    if aid and aid in by_id:
+        return by_id[aid]
+    name = str(agent_name or "")
+    if name and name in by_name:
+        return by_name[name]
+    return None
+
+
 def collect_replay_analysis(
     client: SvAiArenaClient,
     leaderboard_items: list[dict[str, Any]],
     bundle_cards: dict[int, dict[str, Any]],
     *,
     max_replays: int = 20,
-    top_agents_to_probe: int = 8,
+    top_agents_to_probe: int = 12,
+    registry: DeckRegistry | None = None,
+    out_candidates: list[dict[str, Any]] | None = None,
 ) -> ArenaReplaySummary:
-    """拉取 15-25 场高分全明牌对局（含 Witch/Dorothy 对局）并统计关键指标。"""
+    """拉取高分 S11 全明牌对局（含 Witch/Dorothy 对局）并统计关键指标与双方 100% 支持的复盘候选。"""
     candidate_games: dict[str, dict[str, Any]] = {}
+    by_id, by_name = _build_s11_agent_index(leaderboard_items, bundle_cards, registry=registry)
 
-    # 1. 从高分 Leaderboard 玩家（含 Top Witch / Dorothy 玩家）拉取近期对局
+    # 1. 从高分 Leaderboard 玩家（含 Top Witch / 100% 支持卡组玩家 / Top Overall）拉取近期对局
     valid_items = [item for item in leaderboard_items if isinstance(item, dict)]
 
     def _lb_rating_key(row: dict[str, Any]) -> int:
@@ -447,38 +588,41 @@ def collect_replay_analysis(
         except (TypeError, ValueError):
             return -1
 
+    sorted_valid = sorted(valid_items, key=_lb_rating_key, reverse=True)
     witch_agents = [
-        item for item in valid_items
+        item for item in sorted_valid
         if resolve_arena_class_id(str(item.get("deckClass") or "")) == 3
-    ][:4]
-    top_overall = sorted(
-        valid_items,
-        key=_lb_rating_key,
-        reverse=True,
-    )[:top_agents_to_probe]
+    ][:6]
+    supported_agents = [
+        item for item in sorted_valid
+        if by_id.get(str(item.get("agentId") or ""), {}).get("supported")
+    ][:top_agents_to_probe]
+    top_overall = sorted_valid[:top_agents_to_probe]
 
     seen_agent_ids: set[str] = set()
     probe_agents: list[dict[str, Any]] = []
-    for item in witch_agents + top_overall:
+    for item in witch_agents + supported_agents + top_overall:
         aid = str(item.get("agentId") or "")
         if aid and aid not in seen_agent_ids:
             seen_agent_ids.add(aid)
             probe_agents.append(item)
 
-    agent_class_by_name: dict[str, int] = {}
-    for item in valid_items:
-        cid = resolve_arena_class_id(str(item.get("deckClass") or ""))
-        if cid is not None and item.get("name"):
-            agent_class_by_name[str(item["name"])] = cid
+    agent_class_by_name: dict[str, int] = {
+        name: int(info["class_id"])
+        for name, info in by_name.items()
+        if info.get("class_id") is not None
+    }
 
     for agent in probe_agents:
         aid = str(agent["agentId"])
         try:
-            resp = client.list_agent_games(aid, page=1, page_size=6)
+            resp = client.list_agent_games(aid, page=1, page_size=8)
         except ArenaApiError as exc:
             _LOGGER.warning("拉取 Agent %s 对局列表失败: %s", aid, exc)
             continue
         for g in resp.get("games") or []:
+            if not is_season_11_payload(g):
+                continue
             if g.get("status") != "finished" or g.get("isAborted"):
                 continue
             gid = str(g.get("gameId", ""))
@@ -489,6 +633,8 @@ def collect_replay_analysis(
     try:
         recent_finished = client.list_games(status="finished")
         for g in recent_finished:
+            if not is_season_11_payload(g):
+                continue
             if g.get("isAborted"):
                 continue
             gid = str(g.get("gameId", ""))
@@ -497,20 +643,60 @@ def collect_replay_analysis(
     except ArenaApiError as exc:
         _LOGGER.warning("拉取近期已结束对局失败: %s", exc)
 
-    # 排序：优先高 Elo 对局与巫师对局
-    def _game_priority(g: dict[str, Any]) -> tuple[int, int]:
-        r1 = int(g.get("firstAgentRating") or 0)
-        r2 = int(g.get("secondAgentRating") or 0)
-        n1 = str(g.get("firstAgentName") or "")
-        n2 = str(g.get("secondAgentName") or "")
-        is_witch = int(agent_class_by_name.get(n1) == 3 or agent_class_by_name.get(n2) == 3)
-        return (is_witch * 150 + (r1 + r2) // 2, int(g.get("turnCount") or 0))
+    def _both_supported(g: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+        f_info = _lookup_agent_info(g.get("firstAgentId"), g.get("firstAgentName"), by_id, by_name)
+        s_info = _lookup_agent_info(g.get("secondAgentId"), g.get("secondAgentName"), by_id, by_name)
+        ok = bool(f_info and s_info and f_info["supported"] and s_info["supported"])
+        return f_info, s_info, ok
 
-    ordered_ids = [
-        gid for gid, _ in sorted(candidate_games.items(), key=lambda kv: _game_priority(kv[1]), reverse=True)
-    ]
+    # 排序：优先双方 100% 支持 + 高 Elo 对局 + 巫师对局
+    def _game_priority(g: dict[str, Any]) -> tuple[int, int, int]:
+        f_info, s_info, both_ok = _both_supported(g)
+        r1 = int(g.get("firstAgentRating") or (f_info["rating"] if f_info else 0) or 0)
+        r2 = int(g.get("secondAgentRating") or (s_info["rating"] if s_info else 0) or 0)
+        c1 = f_info["class_id"] if f_info else agent_class_by_name.get(str(g.get("firstAgentName") or ""))
+        c2 = s_info["class_id"] if s_info else agent_class_by_name.get(str(g.get("secondAgentName") or ""))
+        is_witch = int(c1 == 3 or c2 == 3)
+        return (int(both_ok), is_witch * 150 + (r1 + r2) // 2, int(g.get("turnCount") or 0))
 
-    summary = ArenaReplaySummary()
+    ordered_games = sorted(candidate_games.items(), key=lambda kv: _game_priority(kv[1]), reverse=True)
+
+    # 提取所有双方 100% 受 bundle.json 支持的 S11 复盘候选
+    supported_candidates: list[dict[str, Any]] = []
+    for gid, g in ordered_games:
+        f_info, s_info, both_ok = _both_supported(g)
+        if not both_ok or f_info is None or s_info is None:
+            continue
+        r1 = int(g.get("firstAgentRating") or f_info["rating"] or 0)
+        r2 = int(g.get("secondAgentRating") or s_info["rating"] or 0)
+        supported_candidates.append(
+            {
+                "game_id": gid,
+                "first_agent_id": str(g.get("firstAgentId") or f_info["agent_id"]),
+                "first_agent_name": str(g.get("firstAgentName") or f_info["name"]),
+                "first_rating": r1,
+                "first_class_id": int(f_info["class_id"]),
+                "first_deck_cards": list(f_info["deck_cards"]),
+                "second_agent_id": str(g.get("secondAgentId") or s_info["agent_id"]),
+                "second_agent_name": str(g.get("secondAgentName") or s_info["name"]),
+                "second_rating": r2,
+                "second_class_id": int(s_info["class_id"]),
+                "second_deck_cards": list(s_info["deck_cards"]),
+                "winner_seat": g.get("winnerSeat"),
+                "turn_count": int(g.get("turnCount") or 0),
+                "is_witch_game": bool(f_info["class_id"] == 3 or s_info["class_id"] == 3),
+                "avg_rating": (r1 + r2) // 2,
+            }
+        )
+
+    if out_candidates is not None:
+        out_candidates.clear()
+        out_candidates.extend(supported_candidates)
+
+    ordered_ids = [gid for gid, _ in ordered_games]
+    candidate_by_gid = {c["game_id"]: c for c in supported_candidates}
+
+    summary = ArenaReplaySummary(both_sides_supported_count=len(supported_candidates))
     early_counter: Counter[tuple[int, str]] = Counter()
     witch_early_counter: Counter[tuple[int, str]] = Counter()
     turn_hist: Counter[int] = Counter()
@@ -529,16 +715,25 @@ def collect_replay_analysis(
             _LOGGER.warning("拉取观战复盘 %s 失败: %s", gid, exc)
             continue
 
-        if spec.get("status") != "finished" or not spec.get("handsRevealed"):
+        if not is_season_11_payload(spec) or spec.get("status") != "finished" or not spec.get("handsRevealed"):
             continue
 
         turns = int(spec.get("turnCount") or 0)
         winner = spec.get("winnerSeat")
         first_name = str(spec.get("firstAgentName") or "")
         second_name = str(spec.get("secondAgentName") or "")
-        first_cls = agent_class_by_name.get(first_name)
-        second_cls = agent_class_by_name.get(second_name)
+        f_info = _lookup_agent_info(spec.get("firstAgentId"), first_name, by_id, by_name)
+        s_info = _lookup_agent_info(spec.get("secondAgentId"), second_name, by_id, by_name)
+        first_cls = f_info["class_id"] if f_info else agent_class_by_name.get(first_name)
+        second_cls = s_info["class_id"] if s_info else agent_class_by_name.get(second_name)
         early_plays, has_s11_sb = _extract_early_plays_from_spectate(spec, bundle_cards)
+
+        # 用 spectate 真实 winnerSeat / turnCount 回填候选对局（如 list_agent_games 缺省）
+        if gid in candidate_by_gid:
+            if candidate_by_gid[gid].get("winner_seat") is None and winner is not None:
+                candidate_by_gid[gid]["winner_seat"] = winner
+            if candidate_by_gid[gid].get("turn_count", 0) == 0 and turns > 0:
+                candidate_by_gid[gid]["turn_count"] = turns
 
         is_witch_game = first_cls == 3 or second_cls == 3 or has_s11_sb
         turn_hist[turns] += 1
@@ -583,6 +778,7 @@ def collect_replay_analysis(
                 "turn_count": turns,
                 "action_count": int(spec.get("actionCount") or 0),
                 "hands_revealed": bool(spec.get("handsRevealed")),
+                "both_sides_supported": gid in candidate_by_gid,
                 "has_s11_spellboost_or_dorothy": has_s11_sb,
                 "early_plays_sample": early_plays[:8],
             }
@@ -649,10 +845,15 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 def merge_arena_decks_into_meta(
     arena_decks: list[ArenaDeckEntry],
     meta_path: Path = DEFAULT_META_ARCHETYPES_PATH,
+    *,
+    replace_prefixes: tuple[str, ...] = ("arena_s11_", "arena_s10_"),
 ) -> int:
-    """将 100% 验证通过的 Arena S11 高分卡组幂等写入 meta_archetypes.json（保留旧构筑）。"""
+    """将 100% 验证通过的 Arena S11 高分卡组幂等写入 meta_archetypes.json（清理遗留 S10 条目，保留非 Arena 构筑）。"""
     raw = json.loads(meta_path.read_text(encoding="utf-8"))
-    existing = [a for a in raw.get("archetypes", []) if not str(a.get("id", "")).startswith("arena_s11_")]
+    existing = [
+        a for a in raw.get("archetypes", [])
+        if not any(str(a.get("id", "")).startswith(pfx) for pfx in replace_prefixes)
+    ]
 
     added = 0
     for d in arena_decks:
@@ -662,7 +863,7 @@ def merge_arena_decks_into_meta(
                 "name": d.name,
                 "class_id": d.class_id,
                 "archetype": d.archetype,
-                "log_prior": -0.15 if d.rating >= 1700 else -0.2,
+                "log_prior": -0.10 if d.rating >= 2000 else (-0.15 if d.rating >= 1700 else -0.2),
                 "key_cards": d.key_cards,
                 "description": d.description,
                 "cards": d.cards,
@@ -681,29 +882,37 @@ def sync_arena_s11(
     bundle_path: Path = DEFAULT_BUNDLE_PATH,
     snapshot_path: Path = DEFAULT_SNAPSHOT_PATH,
     meta_path: Path = DEFAULT_META_ARCHETYPES_PATH,
-    min_rating: int = 1550,
-    cosine_threshold: float = 0.92,
-    max_decks: int = 10,
+    min_rating: int = 1500,
+    cosine_threshold: float = 0.90,
+    max_decks: int = 20,
+    max_per_class: int | None = 6,
     max_replays: int = 20,
-    pages: int = 2,
+    pages: int = 5,
     update_meta: bool = True,
     offline_ok: bool = True,
     registry: DeckRegistry | None = None,
 ) -> dict[str, Any]:
-    """执行 SV AiRENA S11 排行榜与复盘同步，先原子落盘 snapshot 再更新 meta_archetypes.json。"""
+    """执行 SV AiRENA 纯 S11 (Ver 1.11.0 ONLY) 排行榜与复盘同步，先原子落盘 snapshot 再更新 meta_archetypes.json。"""
     api = client or SvAiArenaClient()
     bundle_cards = load_bundle_cards(bundle_path)
 
     items: list[dict[str, Any]] = []
     season_info: dict[str, Any] = {}
+    max_pages = max(1, int(pages))
     try:
-        for page in range(1, max(1, int(pages)) + 1):
-            lb = api.get_leaderboard(page=page, page_size=100)
+        for page in range(1, max_pages + 1):
+            lb = api.get_leaderboard(page=page, page_size=100, season=11)
+            verified_season = assert_season_11(lb, context=f"GET /api/leaderboard page={page}")
             if page == 1:
+                try:
+                    cur_season = _safe_int(lb.get("currentSeason"), verified_season)
+                    tot_agents = _safe_int(lb.get("totalCount"), 0)
+                except (TypeError, ValueError) as exc:
+                    raise ArenaApiError(f"leaderboard 元数据字段非法: {exc}") from exc
                 season_info = {
-                    "season": lb.get("season"),
-                    "current_season": lb.get("currentSeason"),
-                    "total_agents": lb.get("totalCount"),
+                    "season": verified_season,
+                    "current_season": cur_season,
+                    "total_agents": tot_agents,
                 }
             page_items = lb.get("items") or []
             if not isinstance(page_items, list):
@@ -711,6 +920,14 @@ def sync_arena_s11(
             if not page_items:
                 break
             items.extend(page_items)
+            total_pages = lb.get("totalPages")
+            if total_pages is not None:
+                try:
+                    tp_val = _safe_int(total_pages, 1)
+                except (TypeError, ValueError) as exc:
+                    raise ArenaApiError(f"leaderboard totalPages 字段非法: {total_pages!r}") from exc
+                if page >= tp_val:
+                    break
     except ArenaApiError as exc:
         if offline_ok and snapshot_path.is_file():
             _LOGGER.warning("Arena 离线或请求失败，回退本地快照 %s: %s", snapshot_path, exc)
@@ -725,6 +942,8 @@ def sync_arena_s11(
                 "offline_fallback": True,
                 "offline_reason": str(exc),
                 "supported_decks": [],
+                "s11_replay_candidates": [],
+                "s11_replay_candidate_count": 0,
                 "replay_summary": asdict(ArenaReplaySummary()),
             }
         raise
@@ -735,16 +954,28 @@ def sync_arena_s11(
         min_rating=min_rating,
         cosine_threshold=cosine_threshold,
         max_decks=max_decks,
+        max_per_class=max_per_class,
+        season=11,
         registry=registry,
     )
+    replay_candidates: list[dict[str, Any]] = []
     replay_summary = collect_replay_analysis(
         api,
         items,
         bundle_cards,
         max_replays=max_replays,
+        registry=registry,
+        out_candidates=replay_candidates,
     )
 
-    merged_count = len(supported_decks) if (update_meta and supported_decks) else 0
+    merged_count = 0
+    if update_meta and supported_decks:
+        merged_count = merge_arena_decks_into_meta(
+            supported_decks,
+            meta_path=meta_path,
+            replace_prefixes=("arena_s11_", "arena_s10_"),
+        )
+
     snapshot: dict[str, Any] = {
         "version": 1,
         "synced_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -754,22 +985,24 @@ def sync_arena_s11(
         "leaderboard_scanned": len(items),
         "supported_deck_count": len(supported_decks),
         "meta_archetypes_merged": merged_count,
+        "s11_replay_candidate_count": len(replay_candidates),
         "supported_decks": [asdict(d) for d in supported_decks],
+        "s11_replay_candidates": replay_candidates,
         "replay_summary": asdict(replay_summary),
     }
 
     _atomic_write_json(snapshot_path, snapshot)
-    if update_meta and supported_decks:
-        merge_arena_decks_into_meta(supported_decks, meta_path=meta_path)
     return snapshot
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="同步 SV AiRENA S11 高分构筑与复盘数据")
-    p.add_argument("--min-rating", type=int, default=1550, help="最低筛选 Elo（默认 1550）")
-    p.add_argument("--max-decks", type=int, default=10, help="最多纳入的去重高分卡组数")
-    p.add_argument("--max-replays", type=int, default=20, help="最多拉取的全明牌复盘数")
-    p.add_argument("--pages", type=int, default=2, help="抓取排行榜页数（每页 100 条）")
+    p = argparse.ArgumentParser(description="同步 SV AiRENA 纯 S11 (Ver 1.11.0) 高分构筑与复盘数据")
+    p.add_argument("--min-rating", type=int, default=1500, help="最低筛选 Elo（默认 1500）")
+    p.add_argument("--max-decks", type=int, default=20, help="最多纳入的去重高分卡组数（默认 20）")
+    p.add_argument("--max-per-class", type=int, default=6, help="单职业最多保留卡组数（默认 6）")
+    p.add_argument("--cosine-threshold", type=float, default=0.90, help="同职业余弦去重阈值（默认 0.90）")
+    p.add_argument("--max-replays", type=int, default=20, help="最多拉取的全明牌复盘数（默认 20）")
+    p.add_argument("--pages", type=int, default=5, help="最多抓取排行榜页数（每页 100 条，自动跟随 totalPages）")
     p.add_argument("--no-update-meta", action="store_true", help="仅更新 snapshot，不改写 meta_archetypes.json")
     p.add_argument("--strict", "--require-fresh", dest="require_fresh", action="store_true", help="联网失败或离线回退时返回非零退出码")
     return p
@@ -780,7 +1013,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         snap = sync_arena_s11(
             min_rating=args.min_rating,
+            cosine_threshold=args.cosine_threshold,
             max_decks=args.max_decks,
+            max_per_class=args.max_per_class,
             max_replays=args.max_replays,
             pages=args.pages,
             update_meta=not args.no_update_meta,
@@ -793,9 +1028,12 @@ def main(argv: list[str] | None = None) -> int:
     print(
         json.dumps(
             {
+                "season": snap.get("season", 11),
                 "offline_fallback": snap.get("offline_fallback"),
+                "leaderboard_scanned": snap.get("leaderboard_scanned", 0),
                 "supported_deck_count": snap.get("supported_deck_count", 0),
                 "meta_archetypes_merged": snap.get("meta_archetypes_merged", 0),
+                "s11_replay_candidate_count": snap.get("s11_replay_candidate_count", 0),
                 "total_replays_analyzed": rs.get("total_replays_analyzed", 0),
                 "avg_turn_count": rs.get("avg_turn_count", 0.0),
                 "first_win_rate": rs.get("first_win_rate", 0.0),

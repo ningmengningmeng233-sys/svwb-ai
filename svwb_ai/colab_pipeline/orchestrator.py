@@ -44,6 +44,9 @@ _EXCLUDED_SUFFIXES = frozenset(
         ".pem",
         ".key",
         ".p12",
+        ".npz",
+        ".pt",
+        ".onnx",
     }
 )
 _SENSITIVE_SUBSTRINGS = ("secret", "token", "credential", "password", "apikey")
@@ -141,6 +144,11 @@ def build_colab_job_config(
     custom_decks_file: Path | str | None = None,
     bundle_path: Path | str | None = None,
     use_discrete_hand_emb: bool = False,
+    arena_replay_npz: Path | str | None = None,
+    arena_bc_weight: float | None = None,
+    arena_min_rating: int | None = None,
+    cosine_lr: bool = True,
+    select_best: bool = True,
 ) -> dict[str, Any]:
     """生成可供 Colab 执行的一键训练任务配置字典。"""
     decks = [str(d).strip() for d in deck_ids if str(d).strip()]
@@ -153,13 +161,27 @@ def build_colab_job_config(
     gpus = list(gpu_preference) if gpu_preference else ["H100", "A100", "L4"]
     decks_arg = ",".join(decks)
     use_disc = bool(use_discrete_hand_emb)
-    remote_cmd = (
-        f"python -m svwb_ai.colab_pipeline.remote_worker "
-        f"--decks {decks_arg} --preset {preset_norm} --cargo-profile release "
-        f"--out-tar /content/svwb_out.tar.gz"
-    )
+    arena_npz_str = str(arena_replay_npz).strip() if arena_replay_npz is not None else ""
+    cmd_parts = [
+        "python -m svwb_ai.colab_pipeline.remote_worker",
+        f"--decks {decks_arg}",
+        f"--preset {preset_norm}",
+        "--cargo-profile release",
+        "--out-tar /content/svwb_out.tar.gz",
+    ]
     if use_disc:
-        remote_cmd += " --discrete-hand-emb"
+        cmd_parts.append("--discrete-hand-emb")
+    if arena_npz_str:
+        cmd_parts.append(f"--arena-replay-npz {arena_npz_str}")
+    if arena_bc_weight is not None:
+        cmd_parts.append(f"--arena-bc-weight {float(arena_bc_weight)}")
+    if arena_min_rating is not None:
+        cmd_parts.append(f"--arena-min-rating {int(arena_min_rating)}")
+    if not cosine_lr:
+        cmd_parts.append("--no-cosine-lr")
+    if not select_best:
+        cmd_parts.append("--no-select-best")
+    remote_cmd = " ".join(cmd_parts)
     return {
         "version": 1,
         "deck_ids": decks,
@@ -169,6 +191,11 @@ def build_colab_job_config(
         "custom_decks_file": str(custom_decks_file) if custom_decks_file is not None else "data/decks/custom_decks.json",
         "output_archive": "/content/svwb_out.tar.gz",
         "use_discrete_hand_emb": use_disc,
+        "arena_replay_npz": arena_npz_str or None,
+        "arena_bc_weight": float(arena_bc_weight) if arena_bc_weight is not None else 0.35,
+        "arena_min_rating": int(arena_min_rating) if arena_min_rating is not None else 1550,
+        "cosine_lr": bool(cosine_lr),
+        "select_best": bool(select_best),
         "remote_command": remote_cmd,
     }
 

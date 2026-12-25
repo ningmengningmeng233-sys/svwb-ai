@@ -1,0 +1,1884 @@
+"""SV AiRENA (Season 11 / Ver 1.11.0) OpenAPI <-> swb_core 状态与动作双向桥接器。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from svwb_ai import swb_core
+from svwb_ai.arena.sync_arena import (
+    DEFAULT_BUNDLE_PATH,
+    load_bundle_cards,
+    resolve_arena_class_id,
+)
+from svwb_ai.cards.master_sync import CardNormalizer
+
+_LOGGER = logging.getLogger(__name__)
+
+# swb_core action-112-v2 固定分段常量
+ACTION_SIZE = 112
+END_TURN = 0
+PLAY_OFFSET = 1
+ATTACK_OFFSET = 10
+TARGETS_PER_ATTACKER = 6
+EVOLVE_OFFSET = 40
+CHOICE_OFFSET = 45
+GRAVEYARD_PREV_PAGE = 61
+GRAVEYARD_NEXT_PAGE = 62
+GRAVEYARD_SLOT_OFFSET = 63
+MODE_PLAY_OFFSET = 79
+MAX_SPECIAL_MODES = 3
+SUPER_EVOLVE_OFFSET = 106
+USE_EXTRA_PP = 111
+
+# kw.rs 接受的 9 个运行时随从关键词
+VALID_RT_KEYWORDS: frozenset[str] = frozenset({
+    "疾驰",
+    "突进",
+    "守护",
+    "必杀",
+    "潜行",
+    "吸血",
+    "屏障",
+    "威慑",
+    "灵气",
+})
+
+_ARENA_KW_STR_MAP: dict[str, str] = {
+    "守護": "守护",
+    "守护": "守护",
+    "疾走": "疾驰",
+    "疾驰": "疾驰",
+    "突進": "突进",
+    "突进": "突进",
+    "必殺": "必杀",
+    "必杀": "必杀",
+    "毁灭": "必杀",
+    "潜伏": "潜行",
+    "潜行": "潜行",
+    "ドレイン": "吸血",
+    "吸血": "吸血",
+    "虹吸": "吸血",
+    "バリア": "屏障",
+    "屏障": "屏障",
+    "障壁": "屏障",
+    "威圧": "威慑",
+    "威慑": "威慑",
+    "オーラ": "灵气",
+    "灵气": "灵气",
+    "光纹": "灵气",
+    "光紋": "灵气",
+    "无敌": "灵气",
+}
+
+_ARENA_KW_BIT_MAP: tuple[tuple[int, str], ...] = (
+    (1, "守护"),
+    (2, "疾驰"),
+    (4, "突进"),
+    (8, "必杀"),
+    (16, "吸血"),
+    (32, "屏障"),
+    (128, "灵气"),
+    (256, "威慑"),
+    (512, "潜行"),
+)
+
+_STAT_SUFFIX_RE = re.compile(r"^(?P<name>.+?)\((?P<atk>-?\d+)/(?P<hp>-?\d+)\)$")
+_PAREN_TRAIL_RE = re.compile(r"[（(](?P<extra>[^（）()]*)[）)]\s*$")
+_MULLIGAN_COUNT_RE = re.compile(r"(\d+)\s*枚交換")
+_MODE_INDEX_RE = re.compile(r"モード\s*(\d+)")
+_TARGET_QUOTE_RE = re.compile(r"対象[：:]\s*(?P<side>敵|自陣|自分|相手)?(?:の)?『(?P<target>[^』]+)』")
+
+
+class UnsupportedArenaStateError(ValueError):
+    """当观战帧或局面包含当前 bundle.json 未收录卡牌且开启 strict_cards 时抛出。"""
+
+
+@dataclass(frozen=True)
+class _BundleMeta:
+    bundle_path: Path
+    cards_by_id: dict[int, dict[str, Any]]
+    emblem_ids: frozenset[str]
+    emblem_by_source_card: dict[int, str]
+    faith_source_cards: frozenset[int]
+    clue_cards: frozenset[int]
+    spellboost_cost_cards: frozenset[int]
+    cn_name_to_id: dict[str, int]
+    normalizer: CardNormalizer
+
+
+@lru_cache(maxsize=4)
+def _get_bundle_meta(bundle_path_str: str) -> _BundleMeta:
+    bpath = Path(bundle_path_str)
+    swb_core.load_bundle(str(bpath))
+    raw = json.loads(bpath.read_text(encoding="utf-8"))
+    cards_list = raw.get("cards", raw) if isinstance(raw, dict) else raw
+    cards_by_id = {int(c["card_id"]): c for c in cards_list}
+
+    emblem_ids: set[str] = set()
+    emblem_by_src: dict[int, str] = {}
+    if isinstance(raw, dict):
+        for item in raw.get("emblem_defs") or []:
+            edef = item[1] if isinstance(item, list) and len(item) == 2 else item
+            if isinstance(edef, dict):
+                eid = str(edef.get("emblem_id") or "")
+                scid = edef.get("source_card_id")
+                if eid:
+                    emblem_ids.add(eid)
+                    if scid is not None:
+                        emblem_by_src.setdefault(int(scid), eid)
+
+    faith_srcs: set[int] = set()
+    if isinstance(raw, dict):
+        for item in raw.get("faith_defs") or []:
+            fdef = item[1] if isinstance(item, list) and len(item) == 2 else item
+            if isinstance(fdef, dict) and fdef.get("source_card_id") is not None:
+                faith_srcs.add(int(fdef["source_card_id"]))
+
+    clue_cards: set[int] = set()
+    sb_cost_cards: set[int] = set()
+    cn_name_to_id: dict[str, int] = {}
+    for cid, c in cards_by_id.items():
+        cname = str(c.get("name") or "").strip()
+        if cname and (cname not in cn_name_to_id or cid < cn_name_to_id[cname]):
+            cn_name_to_id[cname] = cid
+        kws = set(c.get("keywords") or []) | set(c.get("ability_keywords") or []) | set(c.get("abilities") or [])
+        if "证据" in kws or "证据" in str(c.get("tribe_name") or ""):
+            clue_cards.add(cid)
+        if "魔力增幅" in kws:
+            sb_cost_cards.add(cid)
+
+    norm = CardNormalizer({"cards": {str(k): v for k, v in cards_by_id.items()}})
+    return _BundleMeta(
+        bundle_path=bpath,
+        cards_by_id=cards_by_id,
+        emblem_ids=frozenset(emblem_ids),
+        emblem_by_source_card=emblem_by_src,
+        faith_source_cards=frozenset(faith_srcs),
+        clue_cards=frozenset(clue_cards),
+        spellboost_cost_cards=frozenset(sb_cost_cards),
+        cn_name_to_id=cn_name_to_id,
+        normalizer=norm,
+    )
+
+
+def ensure_swb_bundle(bundle_path: Path = DEFAULT_BUNDLE_PATH) -> dict[int, dict[str, Any]]:
+    """确保 swb_core 已加载 bundle.json 并返回 `{card_id: card_dict}`。"""
+    return _get_bundle_meta(str(Path(bundle_path).resolve())).cards_by_id
+
+
+@dataclass
+class ReplayHistoryTracker:
+    """跨帧追踪单场 Spectate 复盘中的当回合进化状态、额外能量点消耗与已打出法术/墓地。"""
+
+    last_turn_count: dict[int, int] = field(default_factory=lambda: {0: 0, 1: 0})
+    last_ep: dict[int, int] = field(default_factory=lambda: {0: 2, 1: 2})
+    last_sep: dict[int, int] = field(default_factory=lambda: {0: 2, 1: 2})
+    last_can_extra: dict[int, bool] = field(default_factory=lambda: {0: False, 1: False})
+    evolved_this_turn: dict[int, bool] = field(default_factory=lambda: {0: False, 1: False})
+    super_evolved_this_turn: dict[int, bool] = field(default_factory=lambda: {0: False, 1: False})
+    evolved_this_match: dict[int, int] = field(default_factory=lambda: {0: 0, 1: 0})
+    extra_pp_uses: dict[int, int] = field(default_factory=lambda: {0: 0, 1: 0})
+    played_cards: dict[int, list[int]] = field(default_factory=lambda: {0: [], 1: []})
+    played_spells: dict[int, list[int]] = field(default_factory=lambda: {0: [], 1: []})
+
+    def observe_frame(
+        self,
+        frame: dict[str, Any],
+        prev_frame: dict[str, Any] | None = None,
+        log_entry: dict[str, Any] | None = None,
+        bundle_cards: dict[int, dict[str, Any]] | None = None,
+    ) -> None:
+        for seat, skey, hkey in ((0, "first", "firstHand"), (1, "second", "secondHand")):
+            p = frame.get(skey) or {}
+            tc = _as_int(p.get("turnCount"), 0)
+            ep = _as_int(p.get("ep"), 0)
+            sep = _as_int(p.get("sep"), 0)
+            can_ex = bool(p.get("canUseExtraPp", False))
+
+            if tc != self.last_turn_count[seat]:
+                self.evolved_this_turn[seat] = False
+                self.super_evolved_this_turn[seat] = False
+                self.last_turn_count[seat] = tc
+            else:
+                if ep < self.last_ep[seat]:
+                    self.evolved_this_turn[seat] = True
+                    self.evolved_this_match[seat] += self.last_ep[seat] - ep
+                if sep < self.last_sep[seat]:
+                    self.evolved_this_turn[seat] = True
+                    self.super_evolved_this_turn[seat] = True
+                    self.evolved_this_match[seat] += self.last_sep[seat] - sep
+
+            if self.last_can_extra[seat] and not can_ex and tc > 0:
+                # 仅在确实消耗了 ExtraPP（而非回合切换重置）时累加
+                if log_entry and _as_int(log_entry.get("seat"), -1) == seat:
+                    if log_entry.get("actionType") == "move":
+                        self.extra_pp_uses[seat] = min(2, self.extra_pp_uses[seat] + 1)
+
+            self.last_ep[seat] = ep
+            self.last_sep[seat] = sep
+            self.last_can_extra[seat] = can_ex
+
+            if prev_frame is not None and log_entry is not None:
+                if _as_int(log_entry.get("seat"), -1) == seat and log_entry.get("actionType") == "move":
+                    desc = str(log_entry.get("description") or "")
+                    if "プレイ" in desc:
+                        prev_cnt = Counter(
+                            _as_int(c.get("cardId"), 0)
+                            for c in (prev_frame.get(hkey) or [])
+                            if isinstance(c, dict) and _as_int(c.get("cardId"), 0) > 0
+                        )
+                        cur_cnt = Counter(
+                            _as_int(c.get("cardId"), 0)
+                            for c in (frame.get(hkey) or [])
+                            if isinstance(c, dict) and _as_int(c.get("cardId"), 0) > 0
+                        )
+                        diff = prev_cnt - cur_cnt
+                        for cid, n in diff.items():
+                            for _ in range(n):
+                                self.played_cards[seat].append(cid)
+                                if bundle_cards and (bundle_cards.get(cid) or {}).get("card_type") == "法术":
+                                    self.played_spells[seat].append(cid)
+                    elif "を超進化" in desc and not self.super_evolved_this_turn[seat]:
+                        self.evolved_this_turn[seat] = True
+                        self.super_evolved_this_turn[seat] = True
+                        self.evolved_this_match[seat] += 1
+                    elif "を進化" in desc and not self.evolved_this_turn[seat]:
+                        self.evolved_this_turn[seat] = True
+                        self.evolved_this_match[seat] += 1
+
+
+def _as_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_card_id(
+    raw_id: Any,
+    class_id: int,
+    meta: _BundleMeta,
+    *,
+    strict: bool,
+) -> int:
+    cid = _as_int(raw_id, 0)
+    if cid in meta.cards_by_id:
+        return cid
+    base_id, degraded = meta.normalizer.to_base_id(cid, fallback_class_id=class_id)
+    if degraded and strict:
+        raise UnsupportedArenaStateError(f"bundle.json 未收录卡牌 ID: {raw_id!r}")
+    if base_id not in meta.cards_by_id:
+        raise UnsupportedArenaStateError(f"无法归一化卡牌 ID: {raw_id!r}")
+    return int(base_id)
+
+
+def _parse_arena_keywords(raw_kw: Any) -> tuple[list[str], bool, bool]:
+    """解析 Arena 字符串或整数位掩码关键词 -> `(rt_keywords, ignores_ward, cant_attack)`。"""
+    kws: set[str] = set()
+    ignores_ward = False
+    cant_attack = False
+
+    if isinstance(raw_kw, int) and not isinstance(raw_kw, bool):
+        bits = int(raw_kw)
+        for mask_bit, rt_cn in _ARENA_KW_BIT_MAP:
+            if bits & mask_bit:
+                kws.add(rt_cn)
+        if bits & 1024:
+            ignores_ward = True
+        if bits & 8192:
+            cant_attack = True
+    elif isinstance(raw_kw, str) and raw_kw.strip():
+        s = raw_kw.strip()
+        if s.isdigit():
+            return _parse_arena_keywords(int(s))
+        for tok in re.split(r"[\s,、/|]+", s):
+            if not tok:
+                continue
+            if tok == "守護無視":
+                ignores_ward = True
+            elif tok == "攻撃不可":
+                cant_attack = True
+            elif tok in _ARENA_KW_STR_MAP:
+                kws.add(_ARENA_KW_STR_MAP[tok])
+
+    ordered = sorted(k for k in kws if k in VALID_RT_KEYWORDS)
+    return ordered, ignores_ward, cant_attack
+
+
+def _map_board_entry(
+    raw_bc: dict[str, Any],
+    class_id: int,
+    meta: _BundleMeta,
+    *,
+    strict_cards: bool,
+) -> dict[str, Any]:
+    card_ref = raw_bc.get("card")
+    raw_cid = card_ref.get("cardId") if isinstance(card_ref, dict) else raw_bc.get("cardId")
+    cid = _normalize_card_id(raw_cid, class_id, meta, strict=strict_cards)
+    cdef = meta.cards_by_id[cid]
+
+    btype = str(raw_bc.get("type") or "").lower()
+    if btype == "amulet" or cdef.get("card_type") != "随从":
+        stack = _as_int(raw_bc.get("stackCount"), 0)
+        is_clue = cid in meta.clue_cards
+        cd_raw = raw_bc.get("countdown")
+        countdown = _as_int(cd_raw, 0) if cd_raw is not None else None
+        return {
+            "kind": "amulet",
+            "card": cid,
+            "countdown": countdown,
+            "activated": bool(raw_bc.get("actedThisTurn") or raw_bc.get("usedThisTurn")),
+            "earth_sigil_count": 0 if is_clue else max(0, stack),
+            "clue_count": max(0, stack) if is_clue else 0,
+        }
+
+    kws, ignores_ward, kw_cant_atk = _parse_arena_keywords(raw_bc.get("keywords"))
+    if raw_bc.get("tempStealth") and "潜行" not in kws:
+        kws = sorted([*kws, "潜行"])
+
+    base_atk = _as_int(raw_bc.get("attack"), _as_int(cdef.get("attack"), 0))
+    temp_atk = _as_int(raw_bc.get("tempAtk"), 0)
+    atk = max(0, base_atk + temp_atk)
+
+    max_hp_raw = raw_bc.get("maxDefense")
+    def_raw = raw_bc.get("defense")
+    dmg_raw = raw_bc.get("damage")
+    if def_raw is not None:
+        hp = max(1, _as_int(def_raw, 1))
+        max_hp = max(hp, _as_int(max_hp_raw, hp))
+    else:
+        max_hp = max(1, _as_int(max_hp_raw, _as_int(cdef.get("life"), 1)))
+        hp = max(1, max_hp - max(0, _as_int(dmg_raw, 0)))
+
+    attacks_done = _as_int(raw_bc.get("attacksThisTurn"), 0)
+    raw_kw_val = raw_bc.get("keywords")
+    kw_bits = int(raw_kw_val) if isinstance(raw_kw_val, int) and not isinstance(raw_kw_val, bool) else 0
+    max_attacks = 3 if (kw_bits & 4096) else 2 if (raw_bc.get("tempAttack2") or (kw_bits & 2048)) else 1
+    attacked = attacks_done >= max_attacks
+
+    evolved = bool(raw_bc.get("isEvolved") or raw_bc.get("isSuperEvolved"))
+    super_evolved = bool(raw_bc.get("isSuperEvolved"))
+    cant_attack = bool(raw_bc.get("cantAttack")) or kw_cant_atk
+
+    kw_removed: list[str] = []
+    if raw_bc.get("abilitiesLost"):
+        for pk in cdef.get("keywords") or []:
+            if pk in VALID_RT_KEYWORDS and pk not in kws:
+                kw_removed.append(pk)
+
+    unit_dict: dict[str, Any] = {
+        "kind": "unit",
+        "card": cid,
+        "atk": atk,
+        "hp": hp,
+        "max_hp": max_hp,
+        "summoned_this_turn": bool(raw_bc.get("playedThisTurn", False)),
+        "attacked": attacked,
+        "evolved": evolved,
+        "super_evolved": super_evolved,
+        "kw": kws,
+        "kw_removed": kw_removed,
+        "granted_ignores_ward": ignores_ward,
+    }
+    if cant_attack:
+        unit_dict["can_attack"] = False
+    if "屏障" in kws:
+        unit_dict["barrier"] = 1
+    return unit_dict
+
+
+def _map_crests(
+    raw_crests: list[Any],
+    meta: _BundleMeta,
+    card_name_lookup: dict[str, int] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    emblems: list[dict[str, Any]] = []
+    faiths: list[dict[str, Any]] = []
+    lookup = card_name_lookup or {}
+
+    for cr in raw_crests or []:
+        if not isinstance(cr, dict):
+            continue
+        raw_name = str(cr.get("definition") or cr.get("name") or "").strip()
+        if not raw_name:
+            continue
+        cd_raw = cr.get("countdown")
+        countdown = _as_int(cd_raw, 0) if cd_raw is not None else None
+        faith_val = _as_int(cr.get("faith"), 0)
+
+        # 1. 直接匹配 emblem_id（兼容 crest:xxx 前缀）
+        cand_id = raw_name.split(":", 1)[-1].strip()
+        if raw_name in meta.emblem_ids:
+            emblems.append({"id": raw_name, "countdown": countdown})
+            continue
+        if cand_id in meta.emblem_ids:
+            emblems.append({"id": cand_id, "countdown": countdown})
+            continue
+
+        # 2. 通过日文/中文源卡名反查 source_card_id
+        src_cid = lookup.get(raw_name) or lookup.get(cand_id) or meta.cn_name_to_id.get(raw_name)
+        if src_cid is not None:
+            if src_cid in meta.faith_source_cards:
+                faiths.append({"id": int(src_cid), "value": faith_val})
+                continue
+            emb_id = meta.emblem_by_source_card.get(int(src_cid))
+            if emb_id:
+                emblems.append({"id": emb_id, "countdown": countdown})
+                continue
+
+    return emblems, faiths
+
+
+def _approximate_remaining_deck(
+    initial_deck: list[int],
+    consumed_ids: list[int],
+    target_deck_count: int,
+) -> list[int]:
+    """由 40 张初始牌表减去可见手牌/场面/墓地/已打出牌，对齐至 target_deck_count。"""
+    rem_counter = Counter(initial_deck)
+    for cid in consumed_ids:
+        if rem_counter[cid] > 0:
+            rem_counter[cid] -= 1
+    rem: list[int] = []
+    for cid, cnt in sorted(rem_counter.items()):
+        if cnt > 0:
+            rem.extend([cid] * cnt)
+    want = max(0, int(target_deck_count))
+    if len(rem) > want:
+        rem = rem[:want]
+    elif len(rem) < want and initial_deck:
+        pad_pool = sorted(initial_deck)
+        idx = 0
+        while len(rem) < want:
+            rem.append(pad_pool[idx % len(pad_pool)])
+            idx += 1
+    return sorted(rem)
+
+
+def build_card_name_lookup_from_spectate(
+    spectate_resp: dict[str, Any],
+    *,
+    extra_lookup: dict[str, int] | None = None,
+    bundle_path: Path = DEFAULT_BUNDLE_PATH,
+) -> dict[str, int]:
+    """从单场或全局词表提取 `{日文/中文卡名: card_id}` 映射。"""
+    meta = _get_bundle_meta(str(Path(bundle_path).resolve()))
+    out: dict[str, int] = dict(meta.cn_name_to_id)
+    if extra_lookup:
+        out.update(extra_lookup)
+
+    for fr in spectate_resp.get("replayFrames") or []:
+        if not isinstance(fr, dict):
+            continue
+        for hk in ("firstHand", "secondHand"):
+            for hc in fr.get(hk) or []:
+                if isinstance(hc, dict) and hc.get("name") and hc.get("cardId"):
+                    out[str(hc["name"]).strip()] = _as_int(hc["cardId"])
+        for sk in ("first", "second"):
+            p = fr.get(sk) or {}
+            for bc in p.get("board") or []:
+                if isinstance(bc, dict) and bc.get("name") and bc.get("cardId"):
+                    out[str(bc["name"]).strip()] = _as_int(bc["cardId"])
+    return out
+
+
+def spectate_frame_to_live_spec(
+    frame: dict[str, Any],
+    seat: int,
+    first_deck: list[int],
+    second_deck: list[int],
+    first_class: int,
+    second_class: int,
+    *,
+    card_name_lookup: dict[str, int] | None = None,
+    history: ReplayHistoryTracker | None = None,
+    reveal_opponent_hand: bool = True,
+    strict_cards: bool = True,
+    seed: int = 0,
+    bundle_path: Path = DEFAULT_BUNDLE_PATH,
+) -> dict[str, Any]:
+    """将 `SpectateFrameDto` 映射为 `swb_core.live_build` 接受的 `LiveSpec` dict（`seat` 为当前行动视角 0/1）。"""
+    if seat not in (0, 1):
+        raise ValueError(f"seat 必须为 0 或 1，收到: {seat!r}")
+    meta = _get_bundle_meta(str(Path(bundle_path).resolve()))
+
+    norm_first_deck = [_normalize_card_id(c, first_class, meta, strict=strict_cards) for c in first_deck]
+    norm_second_deck = [_normalize_card_id(c, second_class, meta, strict=strict_cards) for c in second_deck]
+
+    raw_phase = str(frame.get("phase") or "playing").lower()
+    is_mulligan = raw_phase.startswith("mulligan")
+    swb_phase = "mulligan" if is_mulligan else "main"
+
+    def _build_side(side_seat: int, is_viewer: bool) -> dict[str, Any]:
+        skey = "first" if side_seat == 0 else "second"
+        hkey = "firstHand" if side_seat == 0 else "secondHand"
+        cls_id = int(first_class if side_seat == 0 else second_class)
+        init_deck = norm_first_deck if side_seat == 0 else norm_second_deck
+
+        p = frame.get(skey) or {}
+        raw_hand = frame.get(hkey)
+
+        hand_ids: list[int] = []
+        hand_info: list[dict[str, Any]] = []
+        if isinstance(raw_hand, list) and (is_viewer or reveal_opponent_hand):
+            for hc in raw_hand[:9]:
+                if not isinstance(hc, dict):
+                    continue
+                cid = _normalize_card_id(hc.get("cardId"), cls_id, meta, strict=strict_cards)
+                hand_ids.append(cid)
+                info: dict[str, Any] = {
+                    "spellboost": max(0, _as_int(hc.get("boosts"), 0)),
+                    "fusion_used": bool(hc.get("fusedThisTurn", False)),
+                }
+                if hc.get("cost") is not None:
+                    info["cost"] = max(0, _as_int(hc.get("cost"), 0))
+                hand_info.append(info)
+            if is_mulligan and is_viewer and len(hand_ids) > 4:
+                hand_ids = hand_ids[:4]
+                hand_info = hand_info[:4]
+
+        pub_hand_count = max(0, _as_int(p.get("handCount"), len(hand_ids)))
+        hand_hidden = 0 if is_viewer else max(0, pub_hand_count - len(hand_ids))
+
+        board_entries = [
+            _map_board_entry(bc, cls_id, meta, strict_cards=strict_cards)
+            for bc in (p.get("board") or [])[:5]
+            if isinstance(bc, dict)
+        ]
+
+        destroyed_followers = [
+            _normalize_card_id(cid, cls_id, meta, strict=strict_cards)
+            for cid in (p.get("destroyedFollowerCardIds") or [])
+        ]
+        played_spells = list(history.played_spells[side_seat]) if history is not None else []
+        played_all = list(history.played_cards[side_seat]) if history is not None else []
+
+        graveyard_ids = list(destroyed_followers) + [
+            cid for cid in played_spells if cid in meta.cards_by_id
+        ]
+        shadows = max(len(graveyard_ids), _as_int(p.get("graveyardCount"), 0))
+
+        # 构造满足 rally (cooperation) 计数的 entered 列表
+        board_follower_ids = [b["card"] for b in board_entries if b["kind"] == "unit"]
+        entered_ids = list(destroyed_followers) + board_follower_ids
+        rally_val = max(0, _as_int(p.get("rally"), len(entered_ids)))
+        if len(entered_ids) < rally_val:
+            filler_follower = next(
+                (cid for cid in init_deck if (meta.cards_by_id.get(cid) or {}).get("card_type") == "随从"),
+                None,
+            )
+            if filler_follower is not None:
+                entered_ids.extend([filler_follower] * (rally_val - len(entered_ids)))
+
+        turns_started = max(0, _as_int(p.get("turnCount"), 0))
+        if not is_mulligan and is_viewer and turns_started <= 0:
+            turns_started = 1
+
+        can_extra = bool(p.get("canUseExtraPp", False))
+        if side_seat == 0:
+            extra_uses = 0
+            can_extra = False
+        elif history is not None:
+            extra_uses = history.extra_pp_uses[side_seat]
+            if can_extra and extra_uses >= 2:
+                extra_uses = 1
+        else:
+            if can_extra:
+                extra_uses = 0 if turns_started <= 5 else 1
+            else:
+                extra_uses = 1 if turns_started <= 5 else 2
+
+        evo_turn = history.evolved_this_turn[side_seat] if history is not None else False
+        sevo_turn = history.super_evolved_this_turn[side_seat] if history is not None else False
+        evo_match = (
+            history.evolved_this_match[side_seat]
+            if history is not None
+            else sum(1 for b in board_entries if b.get("evolved"))
+        )
+
+        emblems, faiths = _map_crests(p.get("crests") or [], meta, card_name_lookup)
+        deck_count = max(0, _as_int(p.get("deckCount"), max(0, len(init_deck) - len(hand_ids))))
+        consumed = hand_ids + [b["card"] for b in board_entries] + destroyed_followers + played_spells
+        rem_deck = _approximate_remaining_deck(init_deck, consumed, deck_count) if is_viewer else []
+        revealed = sorted(set(played_all + [b["card"] for b in board_entries] + destroyed_followers))
+
+        return {
+            "class_id": cls_id,
+            "hp": max(0, _as_int(p.get("life"), 20)),
+            "max_hp": max(1, _as_int(p.get("maxLife"), 20)),
+            "pp": max(0, _as_int(p.get("pp"), 0)),
+            "max_pp": max(0, _as_int(p.get("maxPp"), 0)),
+            "evo": max(0, _as_int(p.get("ep"), 0)),
+            "super_evo": max(0, _as_int(p.get("sep"), 0)),
+            "turns_started": turns_started,
+            "evolved_this_turn": bool(evo_turn),
+            "super_evolved_this_turn": bool(sevo_turn),
+            "cards_played_this_turn": max(0, _as_int(p.get("combo"), 0)),
+            "shadows": shadows,
+            "extra_pp_available": can_extra,
+            "extra_pp_uses": extra_uses,
+            "hand": hand_ids,
+            "hand_info": hand_info if (is_viewer or reveal_opponent_hand) else [],
+            "hand_hidden": hand_hidden,
+            "deck": rem_deck,
+            "deck_count": deck_count,
+            "deck_list": list(init_deck) if is_viewer else [],
+            "revealed": [] if is_viewer else revealed,
+            "graveyard": graveyard_ids,
+            "played": played_all,
+            "entered": entered_ids,
+            "followers_evolved_this_match": evo_match,
+            "destroyed_followers": destroyed_followers,
+            "emblems": emblems,
+            "faiths": faiths,
+            "board": board_entries,
+        }
+
+    me_side = _build_side(seat, True)
+    opp_side = _build_side(1 - seat, False)
+    global_turn = _as_int(
+        frame.get("turnCount"),
+        me_side["turns_started"] + opp_side["turns_started"],
+    )
+    if not is_mulligan:
+        global_turn = max(1, global_turn, me_side["turns_started"] + opp_side["turns_started"])
+
+    return {
+        "seed": int(seed),
+        "turn": global_turn,
+        "first": 0 if seat == 0 else 1,
+        "phase": swb_phase,
+        "me": me_side,
+        "opp": opp_side,
+    }
+
+
+def _extract_card_ids_from_refs(entries: list[Any] | None, cls_id: int, meta: _BundleMeta, strict: bool) -> list[int]:
+    out: list[int] = []
+    for item in entries or []:
+        raw_cid: Any = None
+        if isinstance(item, int) and not isinstance(item, bool):
+            raw_cid = item
+        elif isinstance(item, dict):
+            cref = item.get("card")
+            raw_cid = cref.get("cardId") if isinstance(cref, dict) else item.get("cardId")
+        if raw_cid is None:
+            continue
+        try:
+            out.append(_normalize_card_id(raw_cid, cls_id, meta, strict=strict))
+        except UnsupportedArenaStateError:
+            if strict:
+                raise
+    return out
+
+
+def _infer_class_from_card_ids(raw_ids: list[int], meta: _BundleMeta, fallback: int = 3) -> int:
+    counts: Counter[int] = Counter()
+    for cid in raw_ids:
+        c = meta.cards_by_id.get(int(cid))
+        if c is None:
+            base, _ = meta.normalizer.to_base_id(int(cid), fallback_class_id=0)
+            c = meta.cards_by_id.get(base)
+        if c is not None:
+            cls = int(c.get("class_id", 0))
+            if 1 <= cls <= 7:
+                counts[cls] += 1
+    return counts.most_common(1)[0][0] if counts else fallback
+
+
+def game_state_to_live_spec(
+    state_resp: dict[str, Any],
+    own_deck_cards: list[int] | None = None,
+    *,
+    own_class: int | None = None,
+    opp_class: int | None = None,
+    card_name_lookup: dict[str, int] | None = None,
+    strict_cards: bool = False,
+    seed: int = 0,
+    bundle_path: Path = DEFAULT_BUNDLE_PATH,
+) -> dict[str, Any]:
+    """将实时对战 `GameStateResponse` (`BattleStateDto`) 映射为 `swb_core.live_build` JSON（严格隐藏对手暗牌）。"""
+    meta = _get_bundle_meta(str(Path(bundle_path).resolve()))
+    your_seat = _as_int(state_resp.get("yourSeat"), 0)
+    battle = state_resp.get("battle") or {}
+    me_raw = (battle.get("first") if your_seat == 0 else battle.get("second")) or {}
+    opp_raw = (battle.get("second") if your_seat == 0 else battle.get("first")) or {}
+
+    raw_phase = str(state_resp.get("phase") or "playing").lower()
+    is_mulligan = raw_phase.startswith("mulligan")
+    swb_phase = "mulligan" if is_mulligan else "main"
+
+    # 推断双方职业 ID
+    if own_class is None:
+        probe_own = list(own_deck_cards or [])
+        for src in (me_raw.get("initialDeck"), me_raw.get("hand"), me_raw.get("board"), me_raw.get("publicSpent")):
+            for item in src or []:
+                if isinstance(item, dict):
+                    cref = item.get("card")
+                    cid = cref.get("cardId") if isinstance(cref, dict) else item.get("cardId")
+                    if cid is not None:
+                        probe_own.append(_as_int(cid))
+        own_cls = _infer_class_from_card_ids(probe_own, meta, fallback=3)
+    else:
+        own_cls = int(own_class)
+
+    if opp_class is None:
+        probe_opp: list[int] = []
+        for src in (
+            opp_raw.get("initialDeck"),
+            opp_raw.get("publicSpent"),
+            opp_raw.get("board"),
+            opp_raw.get("destroyedFollowers"),
+            opp_raw.get("publicHand"),
+        ):
+            for item in src or []:
+                if isinstance(item, dict):
+                    cref = item.get("card")
+                    cid = cref.get("cardId") if isinstance(cref, dict) else item.get("cardId")
+                    if cid is not None:
+                        probe_opp.append(_as_int(cid))
+        opp_cls = _infer_class_from_card_ids(probe_opp, meta, fallback=6 if own_cls == 3 else 3)
+    else:
+        opp_cls = int(opp_class)
+
+    # 我方手牌
+    me_hand_ids: list[int] = []
+    me_hand_info: list[dict[str, Any]] = []
+    for hc in (me_raw.get("hand") or [])[:9]:
+        if not isinstance(hc, dict):
+            continue
+        cref = hc.get("card")
+        raw_cid = cref.get("cardId") if isinstance(cref, dict) else hc.get("cardId")
+        cid = _normalize_card_id(raw_cid, own_cls, meta, strict=strict_cards)
+        boosts = max(0, _as_int(hc.get("boosts"), 0))
+        info: dict[str, Any] = {
+            "spellboost": boosts,
+            "fusion_used": bool(hc.get("fusedThisTurn", False)),
+        }
+        if hc.get("cost") is not None:
+            info["cost"] = max(0, _as_int(hc.get("cost"), 0))
+        else:
+            cost_mod = _as_int(hc.get("costModifier"), 0) + _as_int(hc.get("tempCostDelta"), 0)
+            if cost_mod != 0:
+                base_cost = _as_int(meta.cards_by_id[cid].get("cost"), 0)
+                sb_disc = boosts if cid in meta.spellboost_cost_cards else 0
+                info["cost"] = max(0, base_cost - sb_disc + cost_mod)
+        me_hand_ids.append(cid)
+        me_hand_info.append(info)
+
+    if is_mulligan and len(me_hand_ids) > 4:
+        me_hand_ids = me_hand_ids[:4]
+        me_hand_info = me_hand_info[:4]
+
+    # 我方牌库与初始牌表
+    init_deck = (
+        [_normalize_card_id(c, own_cls, meta, strict=strict_cards) for c in own_deck_cards]
+        if own_deck_cards
+        else _extract_card_ids_from_refs(me_raw.get("initialDeck"), own_cls, meta, strict_cards)
+    )
+    me_board = [
+        _map_board_entry(bc, own_cls, meta, strict_cards=strict_cards)
+        for bc in (me_raw.get("board") or [])[:5]
+        if isinstance(bc, dict)
+    ]
+    me_destroyed = _extract_card_ids_from_refs(me_raw.get("destroyedFollowers"), own_cls, meta, strict_cards)
+    me_spent = _extract_card_ids_from_refs(me_raw.get("publicSpent"), own_cls, meta, strict_cards)
+
+    if me_raw.get("deck") is not None:
+        me_deck = _extract_card_ids_from_refs(me_raw.get("deck"), own_cls, meta, strict_cards)
+    else:
+        me_deck_cnt = max(0, _as_int(me_raw.get("deckCount"), max(0, len(init_deck) - len(me_hand_ids))))
+        me_deck = _approximate_remaining_deck(
+            init_deck,
+            me_hand_ids + [b["card"] for b in me_board] + me_spent,
+            me_deck_cnt,
+        )
+    if not init_deck:
+        init_deck = sorted(me_deck + me_hand_ids)
+
+    # 对手公开手牌 + 严格隐藏暗牌计数
+    opp_pub_hand = _extract_card_ids_from_refs(opp_raw.get("publicHand"), opp_cls, meta, strict_cards)
+    opp_total_hand = max(0, _as_int(opp_raw.get("handCount"), len(opp_pub_hand)))
+    opp_pub_hand = opp_pub_hand[: min(9, opp_total_hand)]
+    opp_hand_hidden = max(0, opp_total_hand - len(opp_pub_hand))
+
+    opp_board = [
+        _map_board_entry(bc, opp_cls, meta, strict_cards=strict_cards)
+        for bc in (opp_raw.get("board") or [])[:5]
+        if isinstance(bc, dict)
+    ]
+    opp_destroyed = _extract_card_ids_from_refs(opp_raw.get("destroyedFollowers"), opp_cls, meta, strict_cards)
+    opp_spent = _extract_card_ids_from_refs(opp_raw.get("publicSpent"), opp_cls, meta, strict_cards)
+    opp_revealed = list(opp_spent) + [b["card"] for b in opp_board]
+
+    def _extra_pp_state(raw_p: dict[str, Any], is_second: bool) -> tuple[bool, int]:
+        if not is_second:
+            return False, 0
+        early_used = bool(raw_p.get("extraPpEarlyUsed", False))
+        late_used = bool(raw_p.get("extraPpLateUsed", False))
+        used_this_turn = bool(raw_p.get("extraPpUsedThisTurn", False))
+        uses = int(early_used) + int(late_used)
+        if "canUseExtraPp" in raw_p:
+            avail = bool(raw_p.get("canUseExtraPp"))
+        else:
+            tc = max(1, _as_int(raw_p.get("turnCount"), 1))
+            avail = (not used_this_turn) and ((tc <= 5 and not early_used) or (tc >= 6 and not late_used))
+        if avail and uses >= 2:
+            uses = 1
+        return avail, uses
+
+    me_is_second = bool(me_raw.get("isSecond", your_seat == 1))
+    opp_is_second = bool(opp_raw.get("isSecond", your_seat == 0))
+    me_ex_avail, me_ex_uses = _extra_pp_state(me_raw, me_is_second)
+    opp_ex_avail, opp_ex_uses = _extra_pp_state(opp_raw, opp_is_second)
+
+    me_emblems, me_faiths = _map_crests(me_raw.get("crests") or [], meta, card_name_lookup)
+    opp_emblems, opp_faiths = _map_crests(opp_raw.get("crests") or [], meta, card_name_lookup)
+
+    def _build_entered(destroyed: list[int], board: list[dict[str, Any]], rally: int, fallback_pool: list[int]) -> list[int]:
+        ent = list(destroyed) + [b["card"] for b in board if b["kind"] == "unit"]
+        if len(ent) < rally:
+            ff = next(
+                (cid for cid in fallback_pool if (meta.cards_by_id.get(cid) or {}).get("card_type") == "随从"),
+                None,
+            )
+            if ff is not None:
+                ent.extend([ff] * (rally - len(ent)))
+        return ent
+
+    me_turns = max(0 if is_mulligan else 1, _as_int(me_raw.get("turnCount"), 0 if is_mulligan else 1))
+    opp_turns = max(0, _as_int(opp_raw.get("turnCount"), 0))
+    me_evo_turn = bool(me_raw.get("evolvedThisTurn", False))
+    me_sevo_turn = me_evo_turn and any(
+        b.get("super_evolved") and b.get("summoned_this_turn") for b in me_board
+    )
+
+    me_side = {
+        "class_id": own_cls,
+        "hp": max(0, _as_int(me_raw.get("life"), 20)),
+        "max_hp": max(1, _as_int(me_raw.get("maxLife"), 20)),
+        "pp": max(0, _as_int(me_raw.get("pp"), 0)),
+        "max_pp": max(0, _as_int(me_raw.get("maxPp"), 0)),
+        "evo": max(0, _as_int(me_raw.get("ep"), 0)),
+        "super_evo": max(0, _as_int(me_raw.get("sep"), 0)),
+        "turns_started": me_turns,
+        "evolved_this_turn": me_evo_turn,
+        "super_evolved_this_turn": me_sevo_turn,
+        "cards_played_this_turn": max(0, _as_int(me_raw.get("combo"), 0)),
+        "shadows": max(len(me_destroyed), _as_int(me_raw.get("graveyardCount"), 0)),
+        "extra_pp_available": me_ex_avail,
+        "extra_pp_uses": me_ex_uses,
+        "hand": me_hand_ids,
+        "hand_info": me_hand_info,
+        "hand_hidden": 0,
+        "deck": me_deck,
+        "deck_count": len(me_deck),
+        "deck_list": init_deck,
+        "revealed": [],
+        "graveyard": list(me_destroyed) + [c for c in me_spent if (meta.cards_by_id.get(c) or {}).get("card_type") == "法术"],
+        "played": me_spent,
+        "entered": _build_entered(me_destroyed, me_board, _as_int(me_raw.get("rally"), 0), init_deck),
+        "destroyed_followers": me_destroyed,
+        "emblems": me_emblems,
+        "faiths": me_faiths,
+        "board": me_board,
+    }
+
+    opp_init = _extract_card_ids_from_refs(opp_raw.get("initialDeck"), opp_cls, meta, strict_cards)
+    opp_side = {
+        "class_id": opp_cls,
+        "hp": max(0, _as_int(opp_raw.get("life"), 20)),
+        "max_hp": max(1, _as_int(opp_raw.get("maxLife"), 20)),
+        "pp": max(0, _as_int(opp_raw.get("pp"), 0)),
+        "max_pp": max(0, _as_int(opp_raw.get("maxPp"), 0)),
+        "evo": max(0, _as_int(opp_raw.get("ep"), 0)),
+        "super_evo": max(0, _as_int(opp_raw.get("sep"), 0)),
+        "turns_started": opp_turns,
+        "evolved_this_turn": bool(opp_raw.get("evolvedThisTurn", False)),
+        "super_evolved_this_turn": False,
+        "cards_played_this_turn": max(0, _as_int(opp_raw.get("combo"), 0)),
+        "shadows": max(len(opp_destroyed), _as_int(opp_raw.get("graveyardCount"), 0)),
+        "extra_pp_available": opp_ex_avail,
+        "extra_pp_uses": opp_ex_uses,
+        "hand": opp_pub_hand,
+        "hand_info": [],
+        "hand_hidden": opp_hand_hidden,
+        "deck": [],
+        "deck_count": max(0, _as_int(opp_raw.get("deckCount"), 30)),
+        "deck_list": [],
+        "revealed": opp_revealed,
+        "graveyard": list(opp_destroyed) + [c for c in opp_spent if (meta.cards_by_id.get(c) or {}).get("card_type") == "法术"],
+        "played": opp_spent,
+        "entered": _build_entered(opp_destroyed, opp_board, _as_int(opp_raw.get("rally"), 0), opp_init or opp_revealed),
+        "destroyed_followers": opp_destroyed,
+        "emblems": opp_emblems,
+        "faiths": opp_faiths,
+        "board": opp_board,
+    }
+
+    total_turns = _as_int(battle.get("totalTurns"), me_turns + opp_turns)
+    if not is_mulligan:
+        total_turns = max(1, total_turns, me_turns + opp_turns)
+
+    return {
+        "seed": int(seed),
+        "turn": total_turns,
+        "first": 0 if your_seat == 0 else 1,
+        "phase": swb_phase,
+        "me": me_side,
+        "opp": opp_side,
+    }
+
+
+def _split_name_and_stats(raw_label: str) -> tuple[str, tuple[int, int] | None]:
+    txt = raw_label.strip()
+    m = _STAT_SUFFIX_RE.match(txt)
+    if m:
+        return m.group("name").strip(), (int(m.group("atk")), int(m.group("hp")))
+    return txt, None
+
+
+def _strip_trailing_parens(desc: str) -> tuple[str, str]:
+    txt = desc.strip()
+    extras: list[str] = []
+    while True:
+        m = _PAREN_TRAIL_RE.search(txt)
+        if not m:
+            break
+        extras.append(m.group("extra"))
+        txt = txt[: m.start()].strip()
+    return txt, "，".join(reversed(extras))
+
+
+def _describe_action_dict(game: swb_core.Game, action_id: int) -> dict[str, Any]:
+    try:
+        parsed = json.loads(swb_core.describe_action(game, int(action_id)))
+        return parsed if isinstance(parsed, dict) else {}
+    except (RuntimeError, ValueError, TypeError) as exc:
+        _LOGGER.debug("describe_action 解析跳过 (action=%s): %s", action_id, exc, exc_info=True)
+        return {}
+
+
+def _match_board_slot(
+    board_t: list[dict[str, Any]],
+    board_next: list[dict[str, Any]],
+    subject_name: str,
+    stats: tuple[int, int] | None,
+    lookup: dict[str, int],
+    predicate_fn: Any,
+) -> list[int]:
+    want_cid = lookup.get(subject_name)
+    matched: list[int] = []
+    for idx, bc in enumerate(board_t[:5]):
+        if not isinstance(bc, dict):
+            continue
+        bc_name = str(bc.get("name") or "").strip()
+        bc_cid = _as_int(bc.get("cardId"), 0)
+        if subject_name and bc_name and bc_name != subject_name:
+            if want_cid is None or bc_cid != want_cid:
+                continue
+        elif want_cid is not None and not bc_name and bc_cid != want_cid:
+            continue
+        if stats is not None:
+            if (_as_int(bc.get("attack"), -999), _as_int(bc.get("defense"), -999)) != stats:
+                continue
+        if predicate_fn(idx, bc, board_next):
+            matched.append(idx)
+    return matched
+
+
+def _find_played_hand_slot(
+    hand_t: list[dict[str, Any]],
+    hand_next: list[dict[str, Any]],
+    subject_name: str,
+    stats: tuple[int, int] | None,
+    lookup: dict[str, int],
+) -> list[int]:
+    """利用手牌移除前后前缀保序与 `(cardId, cost, boosts)` 对齐定位精确打出的手牌槽位 `0..8`。"""
+    want_cid = lookup.get(subject_name)
+
+    def _sig(hc: dict[str, Any]) -> tuple[int, int, int, bool]:
+        return (
+            _as_int(hc.get("cardId"), 0),
+            _as_int(hc.get("cost"), -1),
+            _as_int(hc.get("boosts"), 0),
+            bool(hc.get("fused", False)),
+        )
+
+    candidates: list[int] = []
+    for hi, hc in enumerate(hand_t[:9]):
+        if not isinstance(hc, dict):
+            continue
+        hname = str(hc.get("name") or "").strip()
+        hcid = _as_int(hc.get("cardId"), 0)
+        if subject_name and hname and hname != subject_name:
+            if want_cid is None or hcid != want_cid:
+                continue
+        elif want_cid is not None and hcid != want_cid:
+            continue
+        candidates.append(hi)
+
+    if len(candidates) <= 1:
+        return candidates
+
+    # 多张同名卡在手：优先检查移除第 hi 张后与 hand_next 的最长前缀一致性（抽牌总在末尾追加）
+    next_cids = [_as_int(c.get("cardId"), 0) for c in hand_next if isinstance(c, dict)]
+    next_sigs = [_sig(c) for c in hand_next if isinstance(c, dict)]
+
+    best_scores: list[tuple[int, int, int]] = []
+    for hi in candidates:
+        rem_t = [c for idx, c in enumerate(hand_t) if idx != hi and isinstance(c, dict)]
+        rem_cids = [_as_int(c.get("cardId"), 0) for c in rem_t]
+        rem_sigs = [_sig(c) for c in rem_t]
+
+        # 前缀 cardId 完全一致长度（打出不弃牌时前缀 100% 保持原位，新抽牌追加在末尾）
+        pref_cid = 0
+        for a, b in zip(rem_cids, next_cids):
+            if a == b:
+                pref_cid += 1
+            else:
+                break
+        # 考虑打出法术会给剩余手牌 spellboost +1，优先匹配非同名或精确 boosts 递增
+        pref_exact = 0
+        for a, b in zip(rem_sigs, next_sigs):
+            if a[0] == b[0] and (a[2] == b[2] or a[2] + 1 == b[2]):
+                pref_exact += 1
+            else:
+                break
+        best_scores.append((pref_exact, pref_cid, -hi))
+
+    best_scores.sort(reverse=True)
+    top_exact, top_cid, top_neg_hi = best_scores[0]
+    return [-neg_hi for ex, pc, neg_hi in best_scores if ex == top_exact and pc == top_cid][:1]
+
+
+def recover_replay_action(
+    game: swb_core.Game,
+    frame_t: dict[str, Any],
+    frame_next: dict[str, Any],
+    log_entry: dict[str, Any],
+    card_name_lookup: dict[str, int] | None = None,
+) -> int | None:
+    """从 `ActionLogEntryDto` 与前后帧差分恢复 `0..111` 动作，严格校验在 `game.legal_actions()` 内。"""
+    if game.terminated:
+        return None
+    legal_list = [int(a) for a in game.legal_actions()]
+    if not legal_list:
+        return None
+    legal = set(legal_list)
+    lookup = card_name_lookup or {}
+
+    seat = _as_int(log_entry.get("seat"), 0)
+    skey = "first" if seat == 0 else "second"
+    okey = "second" if seat == 0 else "first"
+    hkey = "firstHand" if seat == 0 else "secondHand"
+
+    side_t = frame_t.get(skey) or {}
+    side_next = frame_next.get(skey) or {}
+    opp_t = frame_t.get(okey) or {}
+    opp_next = frame_next.get(okey) or {}
+    hand_t = [c for c in (frame_t.get(hkey) or []) if isinstance(c, dict)]
+    hand_next = [c for c in (frame_next.get(hkey) or []) if isinstance(c, dict)]
+    board_t = [c for c in (side_t.get("board") or []) if isinstance(c, dict)]
+    board_next = [c for c in (side_next.get("board") or []) if isinstance(c, dict)]
+    opp_board_t = [c for c in (opp_t.get("board") or []) if isinstance(c, dict)]
+    opp_board_next = [c for c in (opp_next.get("board") or []) if isinstance(c, dict)]
+
+    atype = str(log_entry.get("actionType") or "").strip().lower()
+    raw_desc = str(log_entry.get("description") or "").strip()
+
+    # 0. 待决子选择（如调用方已在融合/目标选择上步进了主动作后继续恢复确定性子选择）
+    if all((CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE) or (GRAVEYARD_SLOT_OFFSET <= a < MODE_PLAY_OFFSET) for a in legal):
+        return _recover_pending_subchoice(game, legal_list, raw_desc, hand_t, board_t, opp_board_t, lookup)
+
+    # 1. 结束回合
+    if atype == "end_turn" or "ターン終了" in raw_desc:
+        return END_TURN if END_TURN in legal else None
+
+    # 2. 开局换牌（仅在完全无歧义时恢复，否则返回 None 跳过）
+    if atype == "mulligan":
+        if "全キープ" in raw_desc or "0 枚交換" in raw_desc:
+            for a in sorted(legal):
+                if CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE:
+                    d = _describe_action_dict(game, a)
+                    oid = str((d.get("option") or {}).get("option_id") or "")
+                    if oid in ("mulligan:", "mulligan:none") or oid.endswith(":none"):
+                        return a
+            return CHOICE_OFFSET if CHOICE_OFFSET in legal else None
+        m_cnt = _MULLIGAN_COUNT_RE.search(raw_desc)
+        if m_cnt and len(hand_t) == 4 and len(hand_next) == 4:
+            k_swapped = int(m_cnt.group(1))
+            changed = [
+                i for i in range(4)
+                if _as_int(hand_t[i].get("cardId"), -1) != _as_int(hand_next[i].get("cardId"), -2)
+            ]
+            if len(changed) == k_swapped:
+                want_csv = ",".join(str(i) for i in changed)
+                for a in sorted(legal):
+                    if CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE:
+                        d = _describe_action_dict(game, a)
+                        oid = str((d.get("option") or {}).get("option_id") or "")
+                        if oid == f"mulligan:{want_csv}":
+                            return a
+        return None
+
+    if atype != "move":
+        return None
+
+    core_desc, extra_note = _strip_trailing_parens(raw_desc)
+
+    # 3. 额外能量点（独立动作，或 Arena 自动消耗 ExtraPP 时在 swb_core 需先执行 111）
+    used_extra_pp = (
+        "エクストラPP" in extra_note
+        or "エクストラPP" in core_desc
+        or (bool(side_t.get("canUseExtraPp")) and not bool(side_next.get("canUseExtraPp")))
+    )
+    if "エクストラPP" in core_desc and "プレイ" not in core_desc:
+        return USE_EXTRA_PP if USE_EXTRA_PP in legal else None
+
+    if used_extra_pp and USE_EXTRA_PP in legal:
+        try:
+            sim = game.clone_game()
+            sim.step(USE_EXTRA_PP)
+            # 确认步进 111 后对应的出牌动作在 swb_core 中合法
+            follow = recover_replay_action(sim, frame_t, frame_next, log_entry, lookup)
+            if follow is not None:
+                return USE_EXTRA_PP
+        except (RuntimeError, ValueError) as exc:
+            _LOGGER.debug("ExtraPP 预步进恢复跳过: %s", exc, exc_info=True)
+
+    # 4. 超进化 (`<unit>を超進化`)
+    if core_desc.endswith("を超進化"):
+        subj, stats = _split_name_and_stats(core_desc[: -len("を超進化")])
+        slots = _match_board_slot(
+            board_t,
+            board_next,
+            subj,
+            stats,
+            lookup,
+            lambda i, bt, bn: (
+                not bool(bt.get("isSuperEvolved"))
+                and (i >= len(bn) or bool(bn[i].get("isSuperEvolved")) or bn[i].get("cardId") != bt.get("cardId"))
+            ),
+        )
+        valid = [SUPER_EVOLVE_OFFSET + bi for bi in slots if (SUPER_EVOLVE_OFFSET + bi) in legal]
+        if len(valid) > 1:
+            exact = [
+                SUPER_EVOLVE_OFFSET + bi
+                for bi in slots
+                if bi < len(board_next)
+                and not bool(board_t[bi].get("isSuperEvolved"))
+                and bool(board_next[bi].get("isSuperEvolved"))
+                and (SUPER_EVOLVE_OFFSET + bi) in legal
+            ]
+            if len(exact) == 1:
+                return exact[0]
+        return valid[0] if len(valid) == 1 else None
+
+    # 5. 普通进化 (`<unit>を進化`)
+    if core_desc.endswith("を進化"):
+        subj, stats = _split_name_and_stats(core_desc[: -len("を進化")])
+        slots = _match_board_slot(
+            board_t,
+            board_next,
+            subj,
+            stats,
+            lookup,
+            lambda i, bt, bn: (
+                not bool(bt.get("isEvolved"))
+                and (i >= len(bn) or bool(bn[i].get("isEvolved")) or bn[i].get("cardId") != bt.get("cardId"))
+            ),
+        )
+        valid = [
+            EVOLVE_OFFSET + bi
+            for bi in slots
+            if (EVOLVE_OFFSET + bi) in legal and _describe_action_dict(game, EVOLVE_OFFSET + bi).get("type") == "evolve"
+        ]
+        if len(valid) > 1:
+            exact = [
+                EVOLVE_OFFSET + bi
+                for bi in slots
+                if bi < len(board_next)
+                and not bool(board_t[bi].get("isEvolved"))
+                and bool(board_next[bi].get("isEvolved"))
+                and (EVOLVE_OFFSET + bi) in legal
+            ]
+            if len(exact) == 1:
+                return exact[0]
+        return valid[0] if len(valid) == 1 else None
+
+    # 6. 启动护符 (`<amulet>をアクト`)
+    if core_desc.endswith("をアクト"):
+        subj, stats = _split_name_and_stats(core_desc[: -len("をアクト")])
+        slots = _match_board_slot(
+            board_t,
+            board_next,
+            subj,
+            stats,
+            lookup,
+            lambda i, bt, _bn: str(bt.get("type") or "").lower() == "amulet",
+        )
+        valid = [
+            EVOLVE_OFFSET + bi
+            for bi in slots
+            if (EVOLVE_OFFSET + bi) in legal and _describe_action_dict(game, EVOLVE_OFFSET + bi).get("type") == "activate"
+        ]
+        if len(valid) > 1:
+            exact = [
+                EVOLVE_OFFSET + bi
+                for bi in slots
+                if (
+                    bi >= len(board_next)
+                    or (not bool(board_t[bi].get("actedThisTurn")) and bool(board_next[bi].get("actedThisTurn")))
+                )
+                and (EVOLVE_OFFSET + bi) in legal
+            ]
+            if len(exact) == 1:
+                return exact[0]
+        return valid[0] if len(valid) == 1 else None
+
+    # 7. 攻击敌方主战者 (`<att>でリーダーを攻撃`)
+    if core_desc.endswith("でリーダーを攻撃"):
+        subj, stats = _split_name_and_stats(core_desc[: -len("でリーダーを攻撃")])
+        slots = _match_board_slot(board_t, board_next, subj, stats, lookup, lambda _i, _bt, _bn: True)
+        valid = [ATTACK_OFFSET + ai * TARGETS_PER_ATTACKER for ai in slots if (ATTACK_OFFSET + ai * TARGETS_PER_ATTACKER) in legal]
+        if len(valid) > 1:
+            exact = [
+                ATTACK_OFFSET + ai * TARGETS_PER_ATTACKER
+                for ai in slots
+                if ai < len(board_next)
+                and _as_int(board_next[ai].get("attacksThisTurn"), 0) > _as_int(board_t[ai].get("attacksThisTurn"), 0)
+                and (ATTACK_OFFSET + ai * TARGETS_PER_ATTACKER) in legal
+            ]
+            if len(exact) == 1:
+                return exact[0]
+            # 若同名等身材攻击者完全对称，取第一个变化槽位
+            if exact:
+                return exact[0]
+        return valid[0] if len(valid) == 1 else (valid[0] if valid and stats is not None else None)
+
+    # 8. 攻击敌方随从 (`<att>で<tgt>を攻撃`)
+    if core_desc.endswith("を攻撃") and "で" in core_desc:
+        body = core_desc[: -len("を攻撃")]
+        # 从左向右枚举 `で` 分割点（防止卡名本身含 `で`）
+        pair_candidates: list[int] = []
+        exact_candidates: list[int] = []
+        for split_pos in [m.start() for m in re.finditer("で", body)]:
+            att_raw = body[:split_pos]
+            tgt_raw = body[split_pos + 1 :]
+            if not att_raw or not tgt_raw:
+                continue
+            att_name, att_stats = _split_name_and_stats(att_raw)
+            tgt_name, tgt_stats = _split_name_and_stats(tgt_raw)
+            att_slots = _match_board_slot(board_t, board_next, att_name, att_stats, lookup, lambda _i, _bt, _bn: True)
+            tgt_slots = _match_board_slot(opp_board_t, opp_board_next, tgt_name, tgt_stats, lookup, lambda _i, _bt, _bn: True)
+            for ai in att_slots:
+                for ti in tgt_slots:
+                    act = ATTACK_OFFSET + ai * TARGETS_PER_ATTACKER + (1 + ti)
+                    if act not in legal:
+                        continue
+                    pair_candidates.append(act)
+                    att_changed = (
+                        ai >= len(board_next)
+                        or board_next[ai].get("cardId") != board_t[ai].get("cardId")
+                        or _as_int(board_next[ai].get("attacksThisTurn"), 0) > _as_int(board_t[ai].get("attacksThisTurn"), 0)
+                        or _as_int(board_next[ai].get("defense"), 0) < _as_int(board_t[ai].get("defense"), 0)
+                    )
+                    tgt_changed = (
+                        ti >= len(opp_board_next)
+                        or opp_board_next[ti].get("cardId") != opp_board_t[ti].get("cardId")
+                        or _as_int(opp_board_next[ti].get("defense"), 0) < _as_int(opp_board_t[ti].get("defense"), 0)
+                        or ("バリア" in str(opp_board_t[ti].get("keywords") or "") and "バリア" not in str(opp_board_next[ti].get("keywords") or ""))
+                    )
+                    if att_changed and tgt_changed:
+                        exact_candidates.append(act)
+        uniq_exact = sorted(set(exact_candidates))
+        if len(uniq_exact) == 1:
+            return uniq_exact[0]
+        uniq_all = sorted(set(pair_candidates))
+        if len(uniq_all) == 1:
+            return uniq_all[0]
+        return None
+
+    # 9. 融合 (`<base>に<mat>を融合`)
+    if core_desc.endswith("を融合") and "に" in core_desc:
+        body = core_desc[: -len("を融合")]
+        for split_pos in [m.start() for m in re.finditer("に", body)]:
+            base_raw = body[:split_pos]
+            if not base_raw:
+                continue
+            base_name, base_stats = _split_name_and_stats(base_raw)
+            want_base_cid = lookup.get(base_name)
+            for hi, hc in enumerate(hand_t[:9]):
+                hname = str(hc.get("name") or "").strip()
+                hcid = _as_int(hc.get("cardId"), 0)
+                if hname != base_name and (want_base_cid is None or hcid != want_base_cid):
+                    continue
+                if base_stats is not None:
+                    # 融合日志里像 `没入の実験体(2/2)` 可能是素材而非基底，基底一般无身材后缀
+                    pass
+                for k in range(MAX_SPECIAL_MODES):
+                    act = MODE_PLAY_OFFSET + hi * MAX_SPECIAL_MODES + k
+                    if act not in legal:
+                        continue
+                    try:
+                        sim = game.clone_game()
+                        sim.step(act)
+                        sim_acts = sim.legal_actions()
+                        if sim_acts and CHOICE_OFFSET <= sim_acts[0] < GRAVEYARD_PREV_PAGE:
+                            d0 = _describe_action_dict(sim, sim_acts[0])
+                            if d0.get("choice_kind") == "fusion":
+                                return act
+                    except (RuntimeError, ValueError) as exc:
+                        _LOGGER.debug("融合候选预步进跳过 (act=%d): %s", act, exc, exc_info=True)
+                        continue
+        return None
+
+    # 10. 打出手牌（普通 / 爆能强化 / 结晶护符 / 激奏法术）
+    play_suffixes: tuple[tuple[str, str], ...] = (
+        ("をエンハンスでプレイ", "enhance"),
+        ("をエンハンスプレイ", "enhance"),
+        ("をアミュレットとしてプレイ", "amulet"),
+        ("を結晶でプレイ", "amulet"),
+        ("をアクセラレートでプレイ", "accelerate"),
+        ("をアクセラレートプレイ", "accelerate"),
+        ("をスペルとしてプレイ", "accelerate"),
+        ("をプレイ", "normal"),
+    )
+    for suffix, play_kind in play_suffixes:
+        if core_desc.endswith(suffix):
+            subj_raw = core_desc[: -len(suffix)]
+            subj, stats = _split_name_and_stats(subj_raw)
+            h_slots = _find_played_hand_slot(hand_t, hand_next, subj, stats, lookup)
+            if not h_slots:
+                return None
+            hi = h_slots[0]
+            if play_kind == "normal":
+                norm_act = PLAY_OFFSET + hi
+                if norm_act in legal:
+                    return norm_act
+                return None
+
+            # 特殊模式：79 + hi * 3 + k
+            sp_cands = [
+                MODE_PLAY_OFFSET + hi * MAX_SPECIAL_MODES + k
+                for k in range(MAX_SPECIAL_MODES)
+                if (MODE_PLAY_OFFSET + hi * MAX_SPECIAL_MODES + k) in legal
+            ]
+            if len(sp_cands) == 1:
+                return sp_cands[0]
+            if len(sp_cands) > 1:
+                # 步进克隆比对剩余 PP 与场上面板类型（护符 vs 随从）消歧
+                want_pp = _as_int(side_next.get("pp"), -1)
+                matched_sp: list[int] = []
+                for cand in sp_cands:
+                    try:
+                        sim = game.clone_game()
+                        sim.step(cand)
+                        view = json.loads(swb_core.live_view(sim, 0))
+                        sim_me = view.get("me") or {}
+                        if want_pp >= 0 and _as_int(sim_me.get("pp"), -2) != want_pp:
+                            continue
+                        if play_kind == "amulet":
+                            b_after = sim_me.get("board") or []
+                            if not any(b.get("kind") == "amulet" for b in b_after):
+                                continue
+                        matched_sp.append(cand)
+                    except (RuntimeError, ValueError) as exc:
+                        _LOGGER.debug("特殊模式候选预步进跳过 (cand=%d): %s", cand, exc, exc_info=True)
+                        continue
+                if len(matched_sp) == 1:
+                    return matched_sp[0]
+                return sp_cands[0]
+            # 某些自动爆能卡在 swb_core 中只有唯一模式时走 PLAY_OFFSET + hi
+            norm_act = PLAY_OFFSET + hi
+            if play_kind == "enhance" and norm_act in legal:
+                return norm_act
+            return None
+
+    return None
+
+
+def _recover_pending_subchoice(
+    game: swb_core.Game,
+    legal_list: list[int],
+    raw_desc: str,
+    hand_t: list[dict[str, Any]],
+    board_t: list[dict[str, Any]],
+    opp_board_t: list[dict[str, Any]],
+    lookup: dict[str, int],
+) -> int | None:
+    """在 `game` 处于无随机确定性 `pending_choice` 时，仅当战报明确写出唯一目标/模式/融合素材时恢复子选择。"""
+    if len(legal_list) == 1:
+        return legal_list[0]
+
+    d0 = _describe_action_dict(game, legal_list[0])
+    ckind = str(d0.get("choice_kind") or "")
+
+    # 1. 模式选择：`（モード2：...）` -> 1-based -> option_index = m - 1
+    if ckind == "mode":
+        m_mode = _MODE_INDEX_RE.search(raw_desc)
+        if m_mode:
+            want_oi = int(m_mode.group(1)) - 1
+            for a in legal_list:
+                da = _describe_action_dict(game, a)
+                if da.get("option_index") == want_oi:
+                    return a
+        return None
+
+    # 2. 融合单素材选择：`<base>に<mat>を融合`
+    if ckind == "fusion" and "を融合" in raw_desc and "に" in raw_desc:
+        core_desc, _ = _strip_trailing_parens(raw_desc)
+        body = core_desc[: -len("を融合")]
+        mat_raw = body.split("に", 1)[1]
+        mat_name, _ = _split_name_and_stats(mat_raw)
+        want_cid = lookup.get(mat_name)
+        matched_acts: list[int] = []
+        for a in legal_list:
+            da = _describe_action_dict(game, a)
+            tgt = (da.get("option") or {}).get("target") or {}
+            if not isinstance(tgt, dict) or tgt.get("zone") != "hand":
+                continue
+            slot = _as_int(tgt.get("slot"), -1)
+            tcid = _as_int(tgt.get("card"), 0)
+            if 0 <= slot < len(hand_t) and str(hand_t[slot].get("name") or "").strip() == mat_name:
+                matched_acts.append(a)
+            elif want_cid is not None and tcid == want_cid:
+                matched_acts.append(a)
+        return matched_acts[0] if len(matched_acts) == 1 else None
+
+    # 3. 单目标场面选择：`（対象：敵『<tgt>』）` / `（対象：自陣『<tgt>』）`
+    m_tgt = _TARGET_QUOTE_RE.search(raw_desc)
+    if m_tgt and ckind == "board":
+        side_tag = m_tgt.group("side") or ""
+        tgt_raw = m_tgt.group("target")
+        tgt_name, tgt_stats = _split_name_and_stats(tgt_raw)
+        want_owner = "opponent" if side_tag in ("敵", "相手") else "self" if side_tag in ("自陣", "自分") else None
+        want_cid = lookup.get(tgt_name)
+
+        matched_acts = []
+        for a in legal_list:
+            da = _describe_action_dict(game, a)
+            tgt = (da.get("option") or {}).get("target") or {}
+            if not isinstance(tgt, dict):
+                continue
+            owner = tgt.get("owner")
+            if want_owner and owner != want_owner:
+                continue
+            if tgt.get("zone") == "board":
+                slot = _as_int(tgt.get("slot"), -1)
+                tcid = _as_int(tgt.get("card"), 0)
+                ref_board = opp_board_t if owner == "opponent" else board_t
+                if 0 <= slot < len(ref_board):
+                    bc = ref_board[slot]
+                    bname = str(bc.get("name") or "").strip()
+                    if bname != tgt_name and (want_cid is None or tcid != want_cid):
+                        continue
+                    if tgt_stats is not None and (_as_int(bc.get("attack"), -1), _as_int(bc.get("defense"), -1)) != tgt_stats:
+                        continue
+                    matched_acts.append(a)
+        if len(matched_acts) == 1:
+            return matched_acts[0]
+
+    return None
+
+
+def _format_submit_from_legal(
+    expected_seq: int,
+    la: dict[str, Any],
+    *,
+    override_choices: list[int] | None = None,
+    override_return_indices: list[int] | None = None,
+) -> dict[str, Any]:
+    atype = str(la.get("actionType") or "end_turn")
+    req: dict[str, Any] = {
+        "expectedSeq": int(expected_seq),
+        "actionType": atype,
+    }
+    if atype == "mulligan":
+        ret = override_return_indices
+        if ret is None:
+            raw_ch = la.get("choices")
+            ret = [int(x) for x in raw_ch] if isinstance(raw_ch, list) else []
+        req["returnIndices"] = ret
+        return req
+
+    if atype == "end_turn":
+        return req
+
+    mk = la.get("moveKind")
+    if mk is not None:
+        req["moveKind"] = str(mk)
+    if la.get("index") is not None:
+        req["index"] = _as_int(la.get("index"))
+    if la.get("cardId") is not None:
+        req["cardId"] = _as_int(la.get("cardId"))
+    if la.get("target") is not None:
+        req["target"] = _as_int(la.get("target"))
+    if la.get("targetCardId") is not None:
+        req["targetCardId"] = _as_int(la.get("targetCardId"))
+
+    raw_la_choices = la.get("choices")
+    if override_choices is not None:
+        req["choices"] = [int(x) for x in override_choices]
+    elif isinstance(raw_la_choices, list) and len(raw_la_choices) > 0:
+        req["choices"] = [_as_int(raw_la_choices[0])]
+    return req
+
+
+def _extract_subchoice_indices(
+    game: swb_core.Game,
+    root_action_id: int,
+    follow_up_actions: list[int] | None,
+    legal_first_choices: list[int] | None,
+) -> tuple[list[int] | None, int | None]:
+    """沿 `follow_up_actions` 步进克隆以提取融合目标槽位或效果相对选择索引 `choices`。"""
+    try:
+        sim = game.clone_game()
+        dp0 = sim.decision_player
+        sim.step(int(root_action_id))
+    except (RuntimeError, ValueError) as exc:
+        _LOGGER.debug("子选择提取根步进跳过 (act=%d): %s", root_action_id, exc, exc_info=True)
+        return None, None
+
+    chosen_indices: list[int] = []
+    fusion_target_slot: int | None = None
+    queue = list(follow_up_actions or [])
+
+    for sub_aid in queue:
+        if sim.terminated or sim.decision_player != dp0:
+            break
+        sub_legal = sim.legal_actions()
+        if sub_aid not in sub_legal:
+            break
+        if not ((CHOICE_OFFSET <= sub_aid < GRAVEYARD_PREV_PAGE) or (GRAVEYARD_SLOT_OFFSET <= sub_aid < MODE_PLAY_OFFSET)):
+            break
+        d = _describe_action_dict(sim, sub_aid)
+        ckind = d.get("choice_kind")
+        if ckind == "confirm":
+            break
+        oi = d.get("option_index")
+        if ckind == "fusion":
+            tgt = (d.get("option") or {}).get("target") or {}
+            if isinstance(tgt, dict) and tgt.get("zone") == "hand" and tgt.get("slot") is not None:
+                fusion_target_slot = _as_int(tgt.get("slot"))
+        elif isinstance(oi, int):
+            chosen_indices.append(int(oi))
+        try:
+            sim.step(int(sub_aid))
+        except (RuntimeError, ValueError) as exc:
+            _LOGGER.debug("子选择序列步进终止 (sub_aid=%d): %s", sub_aid, exc, exc_info=True)
+            break
+
+    if isinstance(legal_first_choices, list) and len(legal_first_choices) > 0:
+        valid_first = {_as_int(x) for x in legal_first_choices}
+        if chosen_indices and chosen_indices[0] in valid_first:
+            return chosen_indices, fusion_target_slot
+        return [_as_int(legal_first_choices[0])], fusion_target_slot
+
+    return (chosen_indices if chosen_indices else None), fusion_target_slot
+
+
+def map_swb_action_to_arena_submit(
+    game: swb_core.Game,
+    action_id: int,
+    legal_actions: list[dict[str, Any]],
+    state_resp: dict[str, Any],
+    *,
+    follow_up_actions: list[int] | None = None,
+) -> dict[str, Any]:
+    """将 `swb_core` `0..111` 动作精确转换为合法的 SV AiRENA `SubmitActionRequest` 载荷（带确定性合法回退）。"""
+    expected_seq = _as_int(state_resp.get("seq"), 0)
+    aid = int(action_id)
+    valid_las = [la for la in (legal_actions or []) if isinstance(la, dict)]
+
+    if not valid_las:
+        return {"expectedSeq": expected_seq, "actionType": "end_turn"}
+
+    # 1. Mulligan 换牌阶段
+    mulligan_las = [la for la in valid_las if la.get("actionType") == "mulligan"]
+    if mulligan_las:
+        ret_indices: list[int] = []
+        if CHOICE_OFFSET <= aid < GRAVEYARD_PREV_PAGE:
+            d = _describe_action_dict(game, aid)
+            oid = str((d.get("option") or {}).get("option_id") or "")
+            if oid.startswith("mulligan:"):
+                rest = oid.split(":", 1)[1].strip()
+                if rest and rest != "none":
+                    ret_indices = sorted(_as_int(tok) for tok in rest.split(",") if tok.strip().isdigit())
+        for la in mulligan_las:
+            la_ch = sorted(_as_int(x) for x in (la.get("choices") or []))
+            if la_ch == ret_indices:
+                return _format_submit_from_legal(expected_seq, la, override_return_indices=ret_indices)
+        # 若 legalActions 仅给单条通用 mulligan 模板，直接携带合法的 0..3 子集
+        if all(0 <= idx < 4 for idx in ret_indices) and len(mulligan_las) == 1 and mulligan_las[0].get("choices") is None:
+            return {"expectedSeq": expected_seq, "actionType": "mulligan", "returnIndices": ret_indices}
+        return _format_submit_from_legal(expected_seq, mulligan_las[0])
+
+    # 2. 结束回合 (0)
+    if aid == END_TURN:
+        for la in valid_las:
+            if la.get("actionType") == "end_turn":
+                return _format_submit_from_legal(expected_seq, la)
+
+    # 3. 额外能量点 (111)：若 Arena 暴露显式 ExtraPp 则直接提交；若 Arena 采用自动消耗，则步进 111 映射后续出牌动作
+    if aid == USE_EXTRA_PP:
+        for la in valid_las:
+            if la.get("actionType") == "move" and la.get("moveKind") == "ExtraPp":
+                return _format_submit_from_legal(expected_seq, la)
+        try:
+            sim = game.clone_game()
+            sim.step(USE_EXTRA_PP)
+            next_queue = list(follow_up_actions or [])
+            if next_queue:
+                next_aid = next_queue[0]
+                if next_aid in sim.legal_actions():
+                    return map_swb_action_to_arena_submit(
+                        sim,
+                        next_aid,
+                        valid_las,
+                        state_resp,
+                        follow_up_actions=next_queue[1:],
+                    )
+            # 若无预缓存后续步骤，优先挑选消耗最高（刚解锁）的合法手牌出牌
+            play_cands = [a for a in sim.legal_actions() if (PLAY_OFFSET <= a < ATTACK_OFFSET) or (MODE_PLAY_OFFSET <= a < SUPER_EVOLVE_OFFSET)]
+            if play_cands:
+                return map_swb_action_to_arena_submit(sim, play_cands[0], valid_las, state_resp)
+        except (RuntimeError, ValueError) as exc:
+            _LOGGER.debug("ExtraPP 动作提交二段映射回退: %s", exc, exc_info=True)
+
+    desc = _describe_action_dict(game, aid)
+
+    # 4. 普通出牌 (1..9)
+    if PLAY_OFFSET <= aid < ATTACK_OFFSET:
+        hi = aid - PLAY_OFFSET
+        want_cid = desc.get("card")
+        exact = [
+            la for la in valid_las
+            if la.get("actionType") == "move"
+            and la.get("moveKind") == "Play"
+            and _as_int(la.get("index"), -1) == hi
+        ]
+        if not exact and want_cid is not None:
+            exact = [
+                la for la in valid_las
+                if la.get("actionType") == "move"
+                and la.get("moveKind") in ("Play", "PlayEnhanced")
+                and _as_int(la.get("cardId"), -1) == int(want_cid)
+            ]
+        if exact:
+            la = exact[0]
+            sub_choices, _ = _extract_subchoice_indices(game, aid, follow_up_actions, la.get("choices"))
+            return _format_submit_from_legal(expected_seq, la, override_choices=sub_choices)
+
+    # 5. 攻击 (10..39)
+    if ATTACK_OFFSET <= aid < EVOLVE_OFFSET:
+        rel = aid - ATTACK_OFFSET
+        ai = rel // TARGETS_PER_ATTACKER
+        ts = rel % TARGETS_PER_ATTACKER
+        if ts == 0:
+            for la in valid_las:
+                if la.get("actionType") == "move" and la.get("moveKind") == "AttackLeader" and _as_int(la.get("index"), -1) == ai:
+                    return _format_submit_from_legal(expected_seq, la)
+        else:
+            ti = ts - 1
+            for la in valid_las:
+                if (
+                    la.get("actionType") == "move"
+                    and la.get("moveKind") == "Attack"
+                    and _as_int(la.get("index"), -1) == ai
+                    and _as_int(la.get("target"), -1) == ti
+                ):
+                    return _format_submit_from_legal(expected_seq, la)
+
+    # 6. 进化 / 启动护符 (40..44)
+    if EVOLVE_OFFSET <= aid < CHOICE_OFFSET:
+        bi = aid - EVOLVE_OFFSET
+        want_mk = "Act" if desc.get("type") == "activate" else "Evolve"
+        for la in valid_las:
+            if la.get("actionType") == "move" and la.get("moveKind") == want_mk and _as_int(la.get("index"), -1) == bi:
+                sub_choices, _ = _extract_subchoice_indices(game, aid, follow_up_actions, la.get("choices"))
+                return _format_submit_from_legal(expected_seq, la, override_choices=sub_choices)
+
+    # 7. 超进化 (106..110)
+    if SUPER_EVOLVE_OFFSET <= aid < USE_EXTRA_PP:
+        bi = aid - SUPER_EVOLVE_OFFSET
+        for la in valid_las:
+            if la.get("actionType") == "move" and la.get("moveKind") == "SuperEvolve" and _as_int(la.get("index"), -1) == bi:
+                sub_choices, _ = _extract_subchoice_indices(game, aid, follow_up_actions, la.get("choices"))
+                return _format_submit_from_legal(expected_seq, la, override_choices=sub_choices)
+
+    # 8. 特殊模式出牌 / 融合 (79..105)
+    if MODE_PLAY_OFFSET <= aid < SUPER_EVOLVE_OFFSET:
+        rel = aid - MODE_PLAY_OFFSET
+        hi = rel // MAX_SPECIAL_MODES
+        sub_choices, fuse_slot = _extract_subchoice_indices(game, aid, follow_up_actions, None)
+
+        # 检查是否为融合
+        is_fusion = fuse_slot is not None
+        if not is_fusion:
+            try:
+                sim = game.clone_game()
+                sim.step(aid)
+                s_acts = sim.legal_actions()
+                if s_acts and CHOICE_OFFSET <= s_acts[0] < GRAVEYARD_PREV_PAGE:
+                    if _describe_action_dict(sim, s_acts[0]).get("choice_kind") == "fusion":
+                        is_fusion = True
+            except (RuntimeError, ValueError) as exc:
+                _LOGGER.debug("融合模式探测回退 (aid=%d): %s", aid, exc, exc_info=True)
+
+        if is_fusion:
+            fuse_las = [
+                la for la in valid_las
+                if la.get("actionType") == "move"
+                and la.get("moveKind") == "Fuse"
+                and _as_int(la.get("index"), -1) == hi
+            ]
+            if fuse_las:
+                if fuse_slot is not None:
+                    for la in fuse_las:
+                        if _as_int(la.get("target"), -1) == fuse_slot:
+                            return _format_submit_from_legal(expected_seq, la)
+                return _format_submit_from_legal(expected_seq, fuse_las[0])
+
+        sp_las = [
+            la for la in valid_las
+            if la.get("actionType") == "move"
+            and la.get("moveKind") in ("PlayEnhanced", "PlayAsAmulet", "PlayAsAccelerate", "Play")
+            and _as_int(la.get("index"), -1) == hi
+        ]
+        if sp_las:
+            la = sp_las[0]
+            ch, _ = _extract_subchoice_indices(game, aid, follow_up_actions, la.get("choices"))
+            return _format_submit_from_legal(expected_seq, la, override_choices=ch)
+
+    # 9. 确定性安全回退：同卡牌动作 -> 首个非 end_turn 动作 -> end_turn -> 首条合法动作
+    want_card = desc.get("card") or desc.get("attacker")
+    if want_card is not None:
+        for la in valid_las:
+            if _as_int(la.get("cardId"), -1) == int(want_card):
+                return _format_submit_from_legal(expected_seq, la)
+
+    for la in valid_las:
+        if la.get("actionType") == "end_turn":
+            return _format_submit_from_legal(expected_seq, la)
+
+    return _format_submit_from_legal(expected_seq, valid_las[0])
+
+
+class ArenaStateBridge:
+    """面向 `ArenaLiveBot` 与复盘采集器的有状态桥接封装。"""
+
+    def __init__(
+        self,
+        *,
+        bundle_path: Path = DEFAULT_BUNDLE_PATH,
+        card_name_lookup: dict[str, int] | None = None,
+    ) -> None:
+        self.bundle_path = Path(bundle_path).resolve()
+        self._meta = _get_bundle_meta(str(self.bundle_path))
+        self.card_name_lookup: dict[str, int] = dict(self._meta.cn_name_to_id)
+        if card_name_lookup:
+            self.card_name_lookup.update(card_name_lookup)
+
+    @property
+    def bundle_cards(self) -> dict[int, dict[str, Any]]:
+        return self._meta.cards_by_id
+
+    def register_card_names(self, mapping: dict[str, int]) -> None:
+        self.card_name_lookup.update(mapping)
+
+    def spectate_frame_to_game(
+        self,
+        frame: dict[str, Any],
+        seat: int,
+        first_deck: list[int],
+        second_deck: list[int],
+        first_class: int,
+        second_class: int,
+        *,
+        history: ReplayHistoryTracker | None = None,
+        reveal_opponent_hand: bool = True,
+        strict_cards: bool = True,
+        seed: int = 0,
+    ) -> tuple[swb_core.Game, dict[str, Any]]:
+        spec = spectate_frame_to_live_spec(
+            frame,
+            seat,
+            first_deck,
+            second_deck,
+            first_class,
+            second_class,
+            card_name_lookup=self.card_name_lookup,
+            history=history,
+            reveal_opponent_hand=reveal_opponent_hand,
+            strict_cards=strict_cards,
+            seed=seed,
+            bundle_path=self.bundle_path,
+        )
+        game = swb_core.live_build(json.dumps(spec, ensure_ascii=False))
+        return game, spec
+
+    def game_state_to_game(
+        self,
+        state_resp: dict[str, Any],
+        own_deck_cards: list[int] | None = None,
+        *,
+        own_class: int | None = None,
+        opp_class: int | None = None,
+        strict_cards: bool = False,
+        seed: int = 0,
+    ) -> tuple[swb_core.Game, dict[str, Any]]:
+        spec = game_state_to_live_spec(
+            state_resp,
+            own_deck_cards=own_deck_cards,
+            own_class=own_class,
+            opp_class=opp_class,
+            card_name_lookup=self.card_name_lookup,
+            strict_cards=strict_cards,
+            seed=seed,
+            bundle_path=self.bundle_path,
+        )
+        game = swb_core.live_build(json.dumps(spec, ensure_ascii=False))
+        return game, spec
+
+    def recover_action(
+        self,
+        game: swb_core.Game,
+        frame_t: dict[str, Any],
+        frame_next: dict[str, Any],
+        log_entry: dict[str, Any],
+    ) -> int | None:
+        return recover_replay_action(
+            game,
+            frame_t,
+            frame_next,
+            log_entry,
+            card_name_lookup=self.card_name_lookup,
+        )
+
+    def map_to_submit(
+        self,
+        game: swb_core.Game,
+        action_id: int,
+        legal_actions: list[dict[str, Any]],
+        state_resp: dict[str, Any],
+        *,
+        follow_up_actions: list[int] | None = None,
+    ) -> dict[str, Any]:
+        return map_swb_action_to_arena_submit(
+            game,
+            action_id,
+            legal_actions,
+            state_resp,
+            follow_up_actions=follow_up_actions,
+        )

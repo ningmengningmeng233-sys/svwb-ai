@@ -304,13 +304,24 @@ def test_pure_spellboost_s11_and_live_arena_decks_valid_and_playable():
     DeckRegistry.default.cache_clear()
     reg = DeckRegistry.default()
 
-    # 1. 验证 snapshot 真实落盘与统计指标
+    # 1. 验证 snapshot 真实落盘与纯 S11 统计指标（严禁含 S10 旧版本污染）
     assert SNAPSHOT_PATH.is_file()
     snap = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    assert snap.get("season") == 11
+    assert "s10_leaderboard_scanned" not in snap
+    assert "s10_champion_deck_count" not in snap
     assert snap["supported_deck_count"] >= 5
+    assert all(str(d["id"]).startswith("arena_s11_") for d in snap["supported_decks"])
+    assert not any(str(d["id"]).startswith("arena_s10_") for d in snap["supported_decks"])
     assert snap["replay_summary"]["total_replays_analyzed"] >= 15
+    assert isinstance(snap.get("s11_replay_candidates"), list)
+    for cand in snap["s11_replay_candidates"]:
+        assert len(cand["first_deck_cards"]) == 40
+        assert len(cand["second_deck_cards"]) == 40
+        assert reg.validate_unlimited(cand["first_class_id"], cand["first_deck_cards"]) == []
+        assert reg.validate_unlimited(cand["second_class_id"], cand["second_deck_cards"]) == []
 
-    # 2. 验证用户 11 弹「纯增」卡组精确入库且在 ace_decks 与 meta_archetypes 中合法
+    # 2. 验证用户 11 弹「纯增」与 S11 榜首 Sylva 卡组精确入库且在 ace_decks 中合法
     aces = reg.ace_decks()
     assert "u_rune_pure_spellboost_s11" in aces
     pure_sb = aces["u_rune_pure_spellboost_s11"]
@@ -323,9 +334,16 @@ def test_pure_spellboost_s11_and_live_arena_decks_valid_and_playable():
     assert pure_sb.cards.count(10134310) == 3
     assert reg.validate_unlimited(3, pure_sb.cards) == []
 
+    assert "u_rune_sylva_spell_s11" in aces
+    sylva_sb = aces["u_rune_sylva_spell_s11"]
+    assert sylva_sb.class_id == 3
+    assert len(sylva_sb.cards) == 40
+    assert reg.validate_unlimited(3, sylva_sb.cards) == []
+
     metas = reg.meta_archetypes()
     meta_by_id = {m.id: m for m in metas}
     assert "u_rune_pure_spellboost_s11" in meta_by_id
+    assert not any(m.id.startswith("arena_s10_") for m in metas)
 
     # 3. 验证全部 Arena S11 构筑均通过无限制 40 张合法校验（0 未支持卡）
     arena_decks = [m for m in metas if m.id.startswith("arena_s11_")]
@@ -345,3 +363,186 @@ def test_pure_spellboost_s11_and_live_arena_decks_valid_and_playable():
             acts = g.legal_actions()
             assert len(acts) > 0
             g.step(acts[-1])
+
+
+def test_sync_arena_s11_multipage_max_per_class_and_s10_purge(tmp_path):
+    from svwb_ai.arena import sync_arena as sync_mod
+
+    assert not hasattr(sync_mod, "sync_arena_multi_season")
+    bundle_cards = load_bundle_cards(BUNDLE_PATH)
+    reg = DeckRegistry.default()
+    haven_metas = [m for m in reg.meta_archetypes() if m.class_id == 6]
+    abyss_cards = list(next(m for m in reg.meta_archetypes() if m.class_id == 5).cards)
+    haven_a = list(haven_metas[0].cards)
+    haven_b = list(haven_metas[1].cards) if len(haven_metas) > 1 else haven_a[:28] + [10001120] * 3 + [10001110] * 3 + [10002110] * 3 + [10002120] * 3
+
+    # 验证 max_per_class 限制
+    dup_class_items = [
+        {
+            "rank": 1,
+            "agentId": "ag-h1",
+            "name": "haven-one",
+            "deckClass": "ビショップ",
+            "rating": 1900,
+            "wins": 20,
+            "losses": 5,
+            "draws": 0,
+            "winRate": 80.0,
+            "deckCardIds": haven_a,
+        },
+        {
+            "rank": 2,
+            "agentId": "ag-h2",
+            "name": "haven-two",
+            "deckClass": "ビショップ",
+            "rating": 1850,
+            "wins": 18,
+            "losses": 6,
+            "draws": 0,
+            "winRate": 75.0,
+            "deckCardIds": haven_b,
+        },
+        {
+            "rank": 3,
+            "agentId": "ag-a1",
+            "name": "abyss-one",
+            "deckClass": "ナイトメア",
+            "rating": 1800,
+            "wins": 15,
+            "losses": 8,
+            "draws": 0,
+            "winRate": 65.2,
+            "deckCardIds": abyss_cards,
+        },
+    ]
+    capped = filter_supported_leaderboard_decks(
+        dup_class_items,
+        bundle_cards,
+        min_rating=1500,
+        cosine_threshold=0.95,
+        max_decks=10,
+        max_per_class=1,
+    )
+    assert len([d for d in capped if d.class_id == 6]) == 1
+    assert [d.agent_name for d in capped] == ["haven-one", "abyss-one"]
+
+    # 验证多页自动跟随 totalPages + 强制 season=11 + 清理遗留 arena_s10_* 条目 + 复盘候选提取
+    lb_calls = []
+
+    class _MultiPageS11Client:
+        base_url = "https://mock.sv-ai-arena.dev"
+
+        def get_leaderboard(self, page=1, page_size=100, scope=None, season=None):
+            lb_calls.append((page, season))
+            if page == 1:
+                return {"season": 11, "currentSeason": 11, "totalCount": 3, "totalPages": 2, "items": dup_class_items[:2]}
+            if page == 2:
+                return {"season": 11, "currentSeason": 11, "totalCount": 3, "totalPages": 2, "items": dup_class_items[2:]}
+            return {"season": 11, "currentSeason": 11, "totalCount": 3, "totalPages": 2, "items": []}
+
+        def list_agent_games(self, agent_id, page=1, page_size=20):
+            if agent_id == "ag-h1":
+                return {
+                    "games": [
+                        {
+                            "gameId": "s11-g-supported",
+                            "status": "finished",
+                            "isAborted": False,
+                            "firstAgentId": "ag-h1",
+                            "firstAgentName": "haven-one",
+                            "firstAgentRating": 1900,
+                            "secondAgentId": "ag-a1",
+                            "secondAgentName": "abyss-one",
+                            "secondAgentRating": 1800,
+                            "winnerSeat": 0,
+                            "turnCount": 12,
+                        }
+                    ]
+                }
+            return {"games": []}
+
+        def list_games(self, status=None):
+            return []
+
+        def spectate_game(self, game_id):
+            return {
+                "gameId": game_id,
+                "status": "finished",
+                "handsRevealed": True,
+                "winnerSeat": 0,
+                "turnCount": 12,
+                "actionCount": 40,
+                "firstAgentId": "ag-h1",
+                "firstAgentName": "haven-one",
+                "firstAgentRating": 1900,
+                "secondAgentId": "ag-a1",
+                "secondAgentName": "abyss-one",
+                "secondAgentRating": 1800,
+                "logs": [],
+                "replayFrames": [],
+            }
+
+    snap_path = tmp_path / "s11_snap.json"
+    meta_path = tmp_path / "s11_meta.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "archetypes": [
+                    {"id": "legacy_non_arena", "name": "Keep", "class_id": 1, "cards": []},
+                    {"id": "arena_s10_stale_champ", "name": "Stale S10", "class_id": 6, "cards": []},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    snap = sync_arena_s11(
+        client=_MultiPageS11Client(),
+        bundle_path=BUNDLE_PATH,
+        snapshot_path=snap_path,
+        meta_path=meta_path,
+        pages=5,
+        max_per_class=1,
+        update_meta=True,
+    )
+    assert lb_calls == [(1, 11), (2, 11)]
+    assert snap["season"] == 11
+    assert snap["leaderboard_scanned"] == 3
+    assert snap["s11_replay_candidate_count"] == 1
+    assert snap["s11_replay_candidates"][0]["game_id"] == "s11-g-supported"
+    assert len(snap["s11_replay_candidates"][0]["first_deck_cards"]) == 40
+    assert len(snap["s11_replay_candidates"][0]["second_deck_cards"]) == 40
+
+    meta_after = json.loads(meta_path.read_text(encoding="utf-8"))
+    ids_after = [a["id"] for a in meta_after["archetypes"]]
+    assert "legacy_non_arena" in ids_after
+    assert not any(i.startswith("arena_s10_") for i in ids_after)
+    assert len([i for i in ids_after if i.startswith("arena_s11_")]) == 2
+
+    # 验证 totalPages 畸形或 season!=11 时触发 ArenaApiError 离线回退，且 meta 写入失败时不提前写脏 snapshot
+    class _MalformedTotalPagesClient(_MultiPageS11Client):
+        def get_leaderboard(self, page=1, page_size=100, scope=None, season=None):
+            return {"season": 11, "totalPages": "not_an_int", "items": dup_class_items[:1]}
+
+    fallback_snap = sync_arena_s11(
+        client=_MalformedTotalPagesClient(),
+        bundle_path=BUNDLE_PATH,
+        snapshot_path=snap_path,
+        meta_path=meta_path,
+        offline_ok=True,
+    )
+    assert fallback_snap["offline_fallback"] is True
+
+    bad_meta = tmp_path / "corrupt_meta.json"
+    bad_meta.write_text("{not_valid_json", encoding="utf-8")
+    unwritten_snap = tmp_path / "should_not_exist.json"
+    with pytest.raises(json.JSONDecodeError):
+        sync_arena_s11(
+            client=_MultiPageS11Client(),
+            bundle_path=BUNDLE_PATH,
+            snapshot_path=unwritten_snap,
+            meta_path=bad_meta,
+            update_meta=True,
+        )
+    assert not unwritten_snap.exists()
