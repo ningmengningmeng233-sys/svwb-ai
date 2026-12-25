@@ -13,7 +13,7 @@ BUNDLE = str(REPO_ROOT / "vendor" / "swb-core" / "data" / "bundle.json")
 @pytest.fixture(scope="module", autouse=True)
 def _init_bundle():
     cards, rules, _ = swb_core.load_bundle(BUNDLE)
-    assert cards == 982
+    assert cards == 987
     assert rules > 0
 
 

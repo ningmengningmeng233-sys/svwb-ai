@@ -124,6 +124,7 @@ impl Engine {
         u.granted_last_words = src.granted_last_words.clone();
         u.random_choice_history = src.random_choice_history.clone();
         u.effect_destroy_immunity = src.effect_destroy_immunity;
+        u.granted_ignores_ward = src.granted_ignores_ward;
         u.barrier_charges = src.barrier_charges;
         u.ambush_active = src.ambush_active;
         u.attacks_remaining = u.attacks_per_turn();

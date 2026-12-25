@@ -51,7 +51,7 @@ fn effect_unit_only(kind: EffectKind) -> bool {
     matches!(
         kind,
         DamageUnit | SummonCopy | SummonFromHand | GrantTurnEndDestroy | BuffUnit | AddKeyword | AddRandomKeywords
-            | GrantLastWords | GrantEffectDestroyImmunity | RemoveKeyword | SetStats | TransformBoardFromRandomOwnDeck
+            | GrantLastWords | GrantEffectDestroyImmunity | GrantIgnoresWard | RemoveKeyword | SetStats | TransformBoardFromRandomOwnDeck
             | EvolveUnit | SuperEvolveUnit | AddAttackRestriction | RemoveAttackRestriction | AddTargetingRestriction
             | RemoveTargetingRestriction
     )

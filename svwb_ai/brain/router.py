@@ -427,9 +427,12 @@ class BrainRouter:
             best_id = None
             best_sim = 0.0
 
-        for spec in self._reg.meta_archetypes():
-            if spec.class_id != cls_id:
+        candidates = list(self._reg.ace_decks().values()) + list(self._reg.meta_archetypes())
+        seen_ids: set[str] = set()
+        for spec in candidates:
+            if spec.id in seen_ids or spec.class_id != cls_id:
                 continue
+            seen_ids.add(spec.id)
             has_model = (
                 spec.id in self._net_servers
                 or spec.id in self._engines

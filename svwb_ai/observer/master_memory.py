@@ -536,19 +536,53 @@ def _steam_library_roots() -> list[Path]:
     return roots
 
 
+def _pc11_version_key(dir_name: str) -> tuple[int, int, int, str]:
+    """解析 `pc11*` 国服目录语义版本键，确保 `pc11120 > pc111110 > pc11110 > pc111015`。"""
+    low = dir_name.lower()
+    if low.startswith("pc11"):
+        rest = low[4:]
+        if len(rest) >= 3 and rest.isdigit():
+            return (1, int(rest[:2]), int(rest[2:]), low)
+    return (0, 0, 0, low)
+
+
+def _discover_cn_pc11_roots(base_dir: Path = Path(r"F:\\")) -> list[Path]:
+    """扫描 `F:\\pc11*` 国服客户端目录，严格按版本号降序返回（`pc11110` 始终优先于旧 `pc111015`）。"""
+    found: list[tuple[tuple[int, int, int, str], float, Path]] = []
+    if base_dir.is_dir():
+        try:
+            for entry in os.scandir(base_dir):
+                if not entry.is_dir() or not entry.name.lower().startswith("pc11"):
+                    continue
+                root = Path(entry.path)
+                pdir = root / "MuMu模拟器x影之诗高清版_Data" / "Persistent"
+                meta = pdir / "meta"
+                try:
+                    mtime = meta.stat().st_mtime if meta.is_file() else entry.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                found.append((_pc11_version_key(entry.name), mtime, root))
+        except OSError:
+            pass
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    roots: list[Path] = []
+    for _ver_key, _mtime, root in found:
+        roots.append(root / "MuMu模拟器x影之诗高清版_Data" / "Persistent")
+        roots.append(root)
+    for fallback in (Path(r"F:\pc11110"), Path(r"F:\pc111015")):
+        roots.append(fallback / "MuMu模拟器x影之诗高清版_Data" / "Persistent")
+        roots.append(fallback)
+    return roots
+
+
 def _default_search_roots() -> list[Path]:
     roots: list[Path] = []
     env_override = os.environ.get("SVWB_MASTER_MEMORY", "").strip()
     if env_override:
         roots.append(Path(env_override))
 
-    # 1. 国服高清版常见路径（优先明文 meta）
-    roots.extend(
-        [
-            Path(r"F:\pc111015\MuMu模拟器x影之诗高清版_Data\Persistent"),
-            Path(r"F:\pc111015"),
-        ]
-    )
+    # 1. 国服高清版常见路径（优先最新 F:\pc11* / F:\pc11110 明文 meta）
+    roots.extend(_discover_cn_pc11_roots())
     user_profile = os.environ.get("USERPROFILE", "")
     if user_profile:
         ll = Path(user_profile) / "AppData" / "LocalLow"

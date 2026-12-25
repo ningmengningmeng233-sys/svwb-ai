@@ -22,7 +22,7 @@ BUNDLE_PATH = REPO_ROOT / "vendor" / "swb-core" / "data" / "bundle.json"
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle_loaded():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 982
+    assert cards == 987
     assert rules > 0
 
 
@@ -50,8 +50,8 @@ def test_variant_and_unknown_card_id_normalization(monkeypatch, tmp_path):
         mapped, is_exact = norm.to_base_id(variant_id)
         assert mapped == expected_base and is_exact is True
 
-    # 全量 982 基础卡都有真实中文名，且 card_id_map.json 覆盖全部 996 个 70/71 变体
-    assert len(norm.known_bundle_ids) == 982
+    # 全量 987 基础卡都有真实中文名，且 card_id_map.json 覆盖全部 70/71 变体
+    assert len(norm.known_bundle_ids) == 987
     for bid in norm.known_bundle_ids:
         cn_name = norm.card_name_cn(bid)
         assert cn_name != "" and not cn_name.startswith("未知卡牌")

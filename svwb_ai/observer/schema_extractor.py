@@ -9,9 +9,51 @@ from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCHEMA_PATH = _REPO_ROOT / "data" / "il2cpp_schema.json"
-DEFAULT_CN_METADATA_PATH = Path(
-    r"F:\pc111015\MuMu模拟器x影之诗高清版_Data\il2cpp_data\Metadata\global-metadata.dat"
+_CN_METADATA_REL = Path(
+    r"MuMu模拟器x影之诗高清版_Data\il2cpp_data\Metadata\global-metadata.dat"
 )
+_FALLBACK_CN_METADATA_PATH = Path(r"F:\pc11110") / _CN_METADATA_REL
+
+
+def _pc11_version_key(dir_name: str) -> tuple[int, int, int, str]:
+    """解析 `pc11*` 国服目录语义版本键，确保 `pc11120 > pc111110 > pc11110 > pc111015`。"""
+    low = dir_name.lower()
+    if low.startswith("pc11"):
+        rest = low[4:]
+        if len(rest) >= 3 and rest.isdigit():
+            return (1, int(rest[:2]), int(rest[2:]), low)
+    return (0, 0, 0, low)
+
+
+def discover_cn_metadata_path(base_dir: Path = Path(r"F:\\")) -> Path:
+    """自动探测最新国服高清版 IL2CPP `global-metadata.dat`（优先版本号最新目录，如 `pc11110` 优先于 `pc111015`）。"""
+    cands: list[tuple[tuple[int, int, int, str], float, Path]] = []
+    if base_dir.is_dir():
+        try:
+            for entry in base_dir.iterdir():
+                if not entry.is_dir() or not entry.name.lower().startswith("pc11"):
+                    continue
+                meta = entry / _CN_METADATA_REL
+                if meta.is_file():
+                    try:
+                        mtime = meta.stat().st_mtime
+                    except OSError:
+                        mtime = 0.0
+                    cands.append((_pc11_version_key(entry.name), mtime, meta))
+        except OSError:
+            pass
+    if cands:
+        # 严格优先语义版本号（pc11120 > pc11110 > pc111015），mtime 仅作同版本号次级决胜
+        cands.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return cands[0][2]
+    for fallback_root in (Path(r"F:\pc11110"), Path(r"F:\pc111015")):
+        cand = fallback_root / _CN_METADATA_REL
+        if cand.is_file():
+            return cand
+    return _FALLBACK_CN_METADATA_PATH
+
+
+DEFAULT_CN_METADATA_PATH = discover_cn_metadata_path()
 
 IL2CPP_MAGIC = 0xFAB11BAF
 _FIELD_STRUCT = struct.Struct("<iiI")

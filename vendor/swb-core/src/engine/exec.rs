@@ -410,6 +410,7 @@ impl Engine {
             K::AddRandomKeywords => self.execute_add_random_keywords(effect, fid, target_id),
             K::GrantLastWords => self.execute_grant_last_words(effect, fid, target_id),
             K::GrantEffectDestroyImmunity => self.execute_grant_effect_destroy_immunity(fid, target_id),
+            K::GrantIgnoresWard => self.execute_grant_ignores_ward(fid, target_id),
             K::RemoveKeyword => self.execute_keyword_change(effect, fid, target_id, false),
             K::RemoveAllAbilities => self.execute_remove_all_abilities(fid, target_id),
             K::RemoveLastWords => self.execute_remove_last_words(fid, target_id),

@@ -67,6 +67,8 @@ class PPOConfig:
     device: str | None = None
     out_dir: Path = Path("models/stage_b")
     save_onnx: bool = True
+    extra_train_decks: tuple[str, ...] = ()
+    primary_deck_weight: float = 0.60
 
 
 class HardPFSPPool:
@@ -168,8 +170,12 @@ def run_stage_b_ppo_league(
     sparring_net.eval()
     for p in sparring_net.parameters():
         p.requires_grad_(False)
-    sparring_base_state = {k: v.detach().cpu().clone() for k, v in sparring_net.state_dict().items()}
-    using_base_sparring = True
+    # 独立承载 learner 自博弈快照，确保 V5 learner 与 V1-V4/异构 sparring_net 混跑时无 state_dict 冲突
+    self_play_net = EntityActionNet(**learner.config_dict()).to(dev)
+    self_play_net.eval()
+    for p in self_play_net.parameters():
+        p.requires_grad_(False)
+    active_opp_net: EntityActionNet = sparring_net
 
     optimizer = torch.optim.AdamW(learner.parameters(), lr=cfg.lr, weight_decay=1e-4)
 
@@ -178,15 +184,29 @@ def run_stage_b_ppo_league(
     pfsp = HardPFSPPool(metas, gamma=cfg.pfsp_gamma)
     opp_indices = pfsp.sample_indices(n_envs, rng)
     learner_seats = np.array([i % 2 for i in range(n_envs)], dtype=np.uint8)
+    extra_specs = [
+        _resolve_target_deck(eid, registry)
+        for eid in (cfg.extra_train_decks or ())
+        if eid and eid != deck_id
+    ]
+    primary_weight = min(1.0, max(0.2, float(cfg.primary_deck_weight)))
+
+    def _pick_learner_spec() -> DeckSpec:
+        if not extra_specs:
+            return target_spec
+        if float(rng.random()) < primary_weight:
+            return target_spec
+        return extra_specs[int(rng.integers(0, len(extra_specs)))]
 
     pairs = []
     seeds = []
     for i in range(n_envs):
         opp = metas[int(opp_indices[i])]
+        cur_target = _pick_learner_spec()
         if learner_seats[i] == 0:
-            pairs.append((list(target_spec.cards), target_spec.class_id, list(opp.cards), opp.class_id))
+            pairs.append((list(cur_target.cards), cur_target.class_id, list(opp.cards), opp.class_id))
         else:
-            pairs.append((list(opp.cards), opp.class_id, list(target_spec.cards), target_spec.class_id))
+            pairs.append((list(opp.cards), opp.class_id, list(cur_target.cards), cur_target.class_id))
         seeds.append(int(cfg.seed) + 1 + i * 131)
 
     batch_env = swb_core.BatchEnv(pairs, seeds, threads=int(cfg.threads))
@@ -272,7 +292,7 @@ def run_stage_b_ppo_league(
                     o_idx = np.flatnonzero(opp_mask_arr)
                     o_obs_t = torch.from_numpy(obs_2d[o_idx]).to(dev)
                     o_mask_t = torch.from_numpy(mask_2d[o_idx]).to(dev)
-                    o_out = sparring_net(o_obs_t, action_mask=o_mask_t, oracle_obs=None)
+                    o_out = active_opp_net(o_obs_t, action_mask=o_mask_t, oracle_obs=None)
                     o_dist = Categorical(logits=o_out["logits"].float())
                     act_buf[o_idx] = o_dist.sample().cpu().numpy()
                     for ei in o_idx:
@@ -481,14 +501,11 @@ def run_stage_b_ppo_league(
             snapshots.append({k: v.detach().cpu().clone() for k, v in learner.state_dict().items()})
         if snapshots and py_rng.random() < cfg.self_play_prob:
             snap = py_rng.choice(snapshots)
-            sparring_net.load_state_dict(snap)
-            sparring_net.to(dev)
-            using_base_sparring = False
+            self_play_net.load_state_dict(snap)
+            self_play_net.to(dev)
+            active_opp_net = self_play_net
         else:
-            if not using_base_sparring:
-                sparring_net.load_state_dict(sparring_base_state)
-                sparring_net.to(dev)
-                using_base_sparring = True
+            active_opp_net = sparring_net
             # 按 PFSP 采样并热重配部分陪练槽位，同时对重配槽位执行 reset_rl_into 初始化观测缓冲
             n_refresh = max(1, n_envs // 8)
             refresh_idx = rng.choice(n_envs, size=n_refresh, replace=False)
@@ -498,10 +515,11 @@ def run_stage_b_ppo_league(
             for k, ei in enumerate(refresh_idx):
                 opp_indices[ei] = new_opps[k]
                 opp = metas[int(new_opps[k])]
+                cur_target = _pick_learner_spec()
                 if learner_seats[ei] == 0:
-                    new_pairs.append((list(target_spec.cards), target_spec.class_id, list(opp.cards), opp.class_id))
+                    new_pairs.append((list(cur_target.cards), cur_target.class_id, list(opp.cards), opp.class_id))
                 else:
-                    new_pairs.append((list(opp.cards), opp.class_id, list(target_spec.cards), target_spec.class_id))
+                    new_pairs.append((list(opp.cards), opp.class_id, list(cur_target.cards), cur_target.class_id))
                 new_seeds.append(int(cfg.seed) + (upd + 1) * 10000 + int(ei))
             batch_env.reconfigure_slots([int(x) for x in refresh_idx], new_pairs, new_seeds)
             for ei in refresh_idx:
@@ -520,7 +538,12 @@ def run_stage_b_ppo_league(
 
     learner.save_checkpoint(
         best_ckpt_path,
-        extra={"deck_id": deck_id, "updates": cfg.total_updates, "pfsp_win_rates": pfsp.win_rates.tolist()},
+        extra={
+            "deck_id": deck_id,
+            "extra_train_decks": list(cfg.extra_train_decks or ()),
+            "updates": cfg.total_updates,
+            "pfsp_win_rates": pfsp.win_rates.tolist(),
+        },
     )
     if cfg.save_onnx:
         learner.export_onnx(best_ckpt_path.with_suffix(".onnx"))

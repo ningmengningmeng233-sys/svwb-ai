@@ -357,6 +357,7 @@ impl MatchCore {
                             "lure_only": u.forces_enemy_ability_target(),
                             "untargetable": u.cannot_be_enemy_targeted(),
                             "destroy_immune": core.effect_destroy_immunity_active(u),
+                            "ignores_ward": core.unit_ignores_ward(u),
                             "can_attack_leader": is_active_main && u.can_attack && u.attacks_remaining > 0 && u.can_attack_leader(),
                         }));
                     }

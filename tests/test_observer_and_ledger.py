@@ -12,18 +12,18 @@ import pytest
 
 from svwb_ai import swb_core
 
+from svwb_ai.observer.schema_extractor import DEFAULT_CN_METADATA_PATH
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_PATH = REPO_ROOT / "vendor" / "swb-core" / "data" / "bundle.json"
-CN_METADATA_PATH = Path(
-    r"F:\pc111015\MuMu模拟器x影之诗高清版_Data\il2cpp_data\Metadata\global-metadata.dat"
-)
+CN_METADATA_PATH = DEFAULT_CN_METADATA_PATH
 SCHEMA_JSON_PATH = REPO_ROOT / "data" / "il2cpp_schema.json"
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 982
+    assert cards == 987
     assert rules > 0
 
 

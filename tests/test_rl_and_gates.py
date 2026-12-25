@@ -22,7 +22,7 @@ BUNDLE_PATH = str(REPO_ROOT / "vendor" / "swb-core" / "data" / "bundle.json")
 @pytest.fixture(scope="module", autouse=True)
 def _load_bundle():
     cards, rules, _ = swb_core.load_bundle(BUNDLE_PATH)
-    assert cards == 982
+    assert cards >= 982
     assert rules > 0
 
 

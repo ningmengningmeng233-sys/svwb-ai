@@ -98,6 +98,7 @@ fn key(env: &Env, viewer: Option<i64>) -> u64 {
                     u.barrier_charges.hash(&mut h);
                     u.ambush_active.hash(&mut h);
                     u.rush_only.hash(&mut h);
+                    u.granted_ignores_ward.hash(&mut h);
                 }
                 BoardCard::Amulet(a) => {
                     2u8.hash(&mut h);

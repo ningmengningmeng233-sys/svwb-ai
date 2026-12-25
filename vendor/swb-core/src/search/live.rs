@@ -59,6 +59,9 @@ pub struct LiveUnit {
     /// Ambush still active (None: printed Ambush and not yet attacked).
     #[serde(default)]
     pub ambush: Option<bool>,
+    /// Granted "can attack ignoring Ward" (e.g. Set 10011 海上漫步).
+    #[serde(default)]
+    pub granted_ignores_ward: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -255,6 +258,7 @@ fn make_unit(env: &mut Env, u: &LiveUnit) -> Result<BoardCard, String> {
     unit.base_health = max_hp;
     unit.evolved = u.evolved || u.super_evolved;
     unit.super_evolved = u.super_evolved;
+    unit.granted_ignores_ward = u.granted_ignores_ward;
     for k in &u.kw {
         let rt = Rt::from_name_normalized(k).ok_or_else(|| format!("unknown keyword {k}"))?;
         unit.removed_keywords &= !rt.bit();
@@ -541,6 +545,7 @@ fn view_board(b: &BoardCard, turn: i64) -> LiveBoard {
                 barrier: Some(u.barrier_charges),
                 leader_attack: Some(u.can_attack_leader() && u.attacks_remaining > 0),
                 ambush: Some(u.ambush_active),
+                granted_ignores_ward: u.granted_ignores_ward,
             }
             .into()
         }

@@ -429,6 +429,9 @@ pub fn board_fp(e: &BoardCard) -> Value {
             ins(&mut m, "last_words_removed", json!(u.last_words_removed));
             ins(&mut m, "granted_last_words", ops_list(&u.granted_last_words));
             ins(&mut m, "effect_destroy_immunity", json!(u.effect_destroy_immunity));
+            if u.granted_ignores_ward {
+                ins(&mut m, "granted_ignores_ward", json!(true));
+            }
             ins(&mut m, "turn_end_destroy_timings", timings(u.turn_end_destroy_timings));
             ins(&mut m, "turn_end_banish_timings", timings(u.turn_end_banish_timings));
             ins(

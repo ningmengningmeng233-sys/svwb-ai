@@ -43,9 +43,12 @@ class DistillConfig:
     n_layers: int = 3
     nhead: int | None = None
     vocab_size: int = 1024
+    use_discrete_hand_emb: bool = False
     amp: bool = True
     device: str | None = None
     sparring_ckpt: Path | None = None
+    extra_train_decks: tuple[str, ...] = ()
+    primary_deck_weight: float = 0.60
 
 
 def _resolve_deck_spec(deck_id: str, registry: DeckRegistry) -> DeckSpec:
@@ -63,16 +66,24 @@ def _build_specialist_specs(
     opponents: list[DeckSpec],
     num_games: int,
     seed: int,
+    extra_targets: list[DeckSpec] | None = None,
+    primary_weight: float = 0.60,
 ) -> list[tuple[list[int], int, list[int], int, int, int]]:
     rng = random.Random(seed)
+    extras = list(extra_targets or [])
+    p_w = min(1.0, max(0.2, float(primary_weight)))
     specs: list[tuple[list[int], int, list[int], int, int, int]] = []
     for i in range(max(1, int(num_games))):
+        if extras and rng.random() >= p_w:
+            cur_target = extras[i % len(extras)]
+        else:
+            cur_target = target
         opp = opponents[i % len(opponents)] if i < len(opponents) else rng.choice(opponents)
         g_seed = seed + 1 + i * 7919
         if i % 2 == 0:
-            specs.append((list(target.cards), target.class_id, list(opp.cards), opp.class_id, g_seed, 0))
+            specs.append((list(cur_target.cards), cur_target.class_id, list(opp.cards), opp.class_id, g_seed, 0))
         else:
-            specs.append((list(opp.cards), opp.class_id, list(target.cards), target.class_id, g_seed, 1))
+            specs.append((list(opp.cards), opp.class_id, list(cur_target.cards), cur_target.class_id, g_seed, 1))
     return specs
 
 
@@ -144,6 +155,7 @@ def _train_distill_model(
         n_layers=cfg.n_layers,
         nhead=cfg.nhead,
         action_dim=ACTION_DIM,
+        use_discrete_hand_emb=bool(cfg.use_discrete_hand_emb),
     ).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
@@ -191,7 +203,7 @@ def _train_distill_model(
 
     print(
         f"[Distill {tag}] samples={n_samples} epochs={cfg.epochs} amp={amp_label} "
-        f"elapsed={time.perf_counter() - t0:.1f}s",
+        f"disc_emb={cfg.use_discrete_hand_emb} elapsed={time.perf_counter() - t0:.1f}s",
         flush=True,
     )
     net.save_checkpoint(save_path, extra={"tag": tag, "samples": n_samples, "games": cfg.games})
@@ -219,7 +231,19 @@ def run_stage_a_distillation(deck_id: str, cfg: DistillConfig) -> tuple[Path, Pa
         mulligan_keep_cost=-1,
     )
 
-    spec_games = _build_specialist_specs(target_spec, metas, cfg.games, cfg.seed)
+    extra_specs = [
+        _resolve_deck_spec(eid, registry)
+        for eid in (cfg.extra_train_decks or ())
+        if eid and eid != deck_id
+    ]
+    spec_games = _build_specialist_specs(
+        target_spec,
+        metas,
+        cfg.games,
+        cfg.seed,
+        extra_targets=extra_specs,
+        primary_weight=cfg.primary_deck_weight,
+    )
     spec_batch = teacher.generate_v3(spec_games, [], threads=int(cfg.threads), seed=int(cfg.seed))
     _train_distill_model(spec_batch, cfg, stage_a_path, tag=f"stage_a:{deck_id}")
 

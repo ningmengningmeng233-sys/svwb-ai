@@ -33,7 +33,7 @@ fn source_required_self_target(kind: EffectKind) -> bool {
         kind,
         DamageUnit | HealUnit | HealUnitAndLeader | BuffUnit | Destroy | Banish | ReturnToHand | ReturnToDeck | ReduceCountdown
             | IncreaseCountdown | AddKeyword | AddRandomKeywords | RemoveKeyword | RemoveAllAbilities | RemoveLastWords
-            | GrantAttacksPerTurn | GrantTurnEndAbility | GrantTurnEndBanish | SummonExactCopy | Transform | SetStats
+            | GrantAttacksPerTurn | GrantIgnoresWard | GrantTurnEndAbility | GrantTurnEndBanish | SummonExactCopy | Transform | SetStats
             | AddAttackRestriction | RemoveAttackRestriction | AddTargetingRestriction | RemoveTargetingRestriction
             | ReplaySourceFanfare
     )

@@ -163,6 +163,7 @@ str_enum!(EffectKind {
     AddRandomKeywords = "add_random_keywords",
     GrantLastWords = "grant_last_words",
     GrantEffectDestroyImmunity = "grant_effect_destroy_immunity",
+    GrantIgnoresWard = "grant_ignores_ward",
     RemoveKeyword = "remove_keyword",
     RemoveAllAbilities = "remove_all_abilities",
     RemoveLastWords = "remove_last_words",

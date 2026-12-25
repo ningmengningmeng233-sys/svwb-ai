@@ -183,6 +183,9 @@ def run_remote_training(
     teacher_beam: int = 12,
     crn_worlds: int = 4,
     crn_beam: int = 12,
+    use_discrete_hand_emb: bool = False,
+    extra_train_decks: list[str] | None = None,
+    distill_epochs: int | None = None,
 ) -> dict[str, GateReport]:
     """在 Colab GPU 上执行全套 Stage A -> Stage B -> Stage C 训练与产物打包。"""
     root = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
@@ -215,6 +218,7 @@ def run_remote_training(
         print(
             f"[remote_worker] >>> Start {deck_id}: d_games={d_games}, s_games={s_games}, "
             f"ppo_updates={b_updates}, num_envs={b_envs}, net={d_model}x{n_layers}h{nhead}, "
+            f"discrete_hand_emb={use_discrete_hand_emb}, extra_decks={list(extra_train_decks or [])}, "
             f"device={hw['device_name']}",
             flush=True,
         )
@@ -222,7 +226,7 @@ def run_remote_training(
         distill_cfg = DistillConfig(
             games=d_games,
             sparring_games=s_games,
-            epochs=p["distill_epochs"],
+            epochs=int(distill_epochs if distill_epochs is not None else p["distill_epochs"]),
             out_dir=deck_dir,
             threads=n_threads,
             worlds=int(teacher_worlds),
@@ -231,8 +235,10 @@ def run_remote_training(
             d_model=int(d_model),
             n_layers=int(n_layers),
             nhead=int(nhead),
+            use_discrete_hand_emb=bool(use_discrete_hand_emb),
             amp=True,
             sparring_ckpt=shared_sparring_pt,
+            extra_train_decks=tuple(extra_train_decks or ()),
         )
         stage_a_pt, returned_sparring = run_stage_a_distillation(deck_id, distill_cfg)
         if not shared_sparring_pt.is_file() and returned_sparring.is_file():
@@ -247,6 +253,7 @@ def run_remote_training(
             amp=True,
             out_dir=deck_dir,
             save_onnx=True,
+            extra_train_decks=tuple(extra_train_decks or ()),
         )
         best_pt = run_stage_b_ppo_league(
             deck_id=deck_id,
@@ -333,13 +340,15 @@ def run_remote_training(
         report.details["training_spec"] = {
             "distill_games": d_games,
             "sparring_games": s_games,
-            "distill_epochs": p["distill_epochs"],
+            "distill_epochs": int(distill_cfg.epochs),
             "ppo_updates": b_updates,
             "num_envs": b_envs,
             "rollout_steps": p["rollout_steps"],
             "d_model": int(d_model),
             "n_layers": int(n_layers),
             "nhead": int(nhead),
+            "use_discrete_hand_emb": bool(use_discrete_hand_emb),
+            "extra_train_decks": list(extra_train_decks or []),
             "gpu": hw["device_name"],
         }
         (deck_dir / "eval_report.json").write_text(
@@ -360,7 +369,7 @@ def run_remote_training(
     return reports
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Colab H100/A100 全火力训练工作器")
     parser.add_argument(
         "--decks",
@@ -382,12 +391,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--teacher-beam", type=int, default=12)
     parser.add_argument("--crn-worlds", type=int, default=4)
     parser.add_argument("--crn-beam", type=int, default=12)
+    parser.add_argument(
+        "--discrete-hand-emb",
+        action="store_true",
+        help="启用 V5 离散手牌费用/增幅/可用性与当前可用 PP 嵌入",
+    )
+    parser.add_argument(
+        "--extra-train-decks",
+        default="",
+        help="逗号分隔的联合训练同职业变体卡组 ID 列表",
+    )
+    parser.add_argument("--distill-epochs", type=int, default=None)
     parser.add_argument("--repo-root", default=str(_DEFAULT_REPO_ROOT))
     parser.add_argument("--out-tar", default="/content/svwb_out.tar.gz")
     parser.add_argument("--skip-build", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     deck_ids = [d.strip() for d in args.decks.split(",") if d.strip()]
+    extra_ids = [d.strip() for d in str(args.extra_train_decks or "").split(",") if d.strip()]
     reports = run_remote_training(
         decks=deck_ids,
         preset=args.preset,
@@ -408,6 +434,9 @@ def main(argv: list[str] | None = None) -> int:
         teacher_beam=args.teacher_beam,
         crn_worlds=args.crn_worlds,
         crn_beam=args.crn_beam,
+        use_discrete_hand_emb=bool(args.discrete_hand_emb),
+        extra_train_decks=extra_ids,
+        distill_epochs=args.distill_epochs,
     )
     summary = {k: {"passed": v.passed, "winrate_delta": v.winrate_delta} for k, v in reports.items()}
     print(json.dumps(summary, ensure_ascii=False))

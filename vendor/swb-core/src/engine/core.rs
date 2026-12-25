@@ -491,7 +491,7 @@ impl Engine {
     }
 
     pub fn unit_ignores_ward(&self, u: &Unit) -> bool {
-        !u.printed_abilities_removed && rb().ignores_ward(u.definition.card_id)
+        u.granted_ignores_ward || (!u.printed_abilities_removed && rb().ignores_ward(u.definition.card_id))
     }
 
     // ------------------------------------------------------------ amulet activation

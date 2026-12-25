@@ -40,6 +40,7 @@ def register_and_build_job(
     preset: str = "full",
     custom_decks_file: Path | str = DEFAULT_CUSTOM_DECKS_PATH,
     out_config_path: Path | str | None = None,
+    use_discrete_hand_emb: bool = False,
 ) -> tuple[str, dict[str, Any], Path]:
     """解析内置 ID 或任意卡组码，写入 custom_decks.json 并生成 Colab 训练配置 JSON。"""
     registry = DeckRegistry.default()
@@ -83,6 +84,7 @@ def register_and_build_job(
         deck_ids=[deck_id],
         preset=preset,
         custom_decks_file=custom_decks_file,
+        use_discrete_hand_emb=bool(use_discrete_hand_emb),
     )
     cfg_path = (
         Path(out_config_path)
@@ -105,6 +107,11 @@ def main(argv: list[str] | None = None) -> int:
         help="自定义卡组注册表 JSON 路径",
     )
     parser.add_argument("--out-config", default=None, help="输出的 Colab 任务配置 JSON 路径")
+    parser.add_argument(
+        "--discrete-hand-emb",
+        action="store_true",
+        help="启用 V5 离散手牌费用/增幅/可用性与当前可用 PP 嵌入",
+    )
     args = parser.parse_args(argv)
 
     deck_id, _job_cfg, cfg_path = register_and_build_job(
@@ -113,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         preset=args.preset,
         custom_decks_file=Path(args.custom_decks_file),
         out_config_path=Path(args.out_config) if args.out_config else None,
+        use_discrete_hand_emb=bool(args.discrete_hand_emb),
     )
     print(f"已就绪卡组 `{deck_id}`，Colab 训练任务配置已写入：{cfg_path}")
     return 0

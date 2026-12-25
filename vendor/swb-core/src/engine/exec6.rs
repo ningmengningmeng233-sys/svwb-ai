@@ -121,6 +121,20 @@ impl Engine {
         }
     }
 
+    pub fn execute_grant_ignores_ward(&mut self, fid: u64, target_id: Option<i64>) {
+        let tid = match target_id {
+            Some(t) => t,
+            None => return,
+        };
+        if !matches!(self.try_find_board_entity(tid), Some(BoardCard::Unit(_))) {
+            return;
+        }
+        let u = self.find_unit_mut(tid);
+        u.granted_ignores_ward = true;
+        let cid = u.definition.card_id;
+        self.ability_granted(fid, tid, cid, "ignores_ward", "board");
+    }
+
     pub fn execute_add_leader_barrier(&mut self, effect: &OpRef, fid: u64) {
         let f = self.fr(fid);
         let (controller, seid) = (f.controller, f.source_entity_id);

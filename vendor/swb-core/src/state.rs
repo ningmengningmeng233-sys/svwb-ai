@@ -612,6 +612,7 @@ pub struct Unit {
     pub granted_last_words: Vec<Ops>,
     pub random_choice_history: Vec<(Str, Vec<i64>)>,
     pub effect_destroy_immunity: bool,
+    pub granted_ignores_ward: bool,
 }
 
 impl Unit {
@@ -664,6 +665,7 @@ impl Unit {
             granted_last_words: vec![],
             random_choice_history: vec![],
             effect_destroy_immunity: false,
+            granted_ignores_ward: false,
         }
     }
 
@@ -724,6 +726,7 @@ impl Unit {
         self.granted_last_words.clear();
         self.random_choice_history.clear();
         self.effect_destroy_immunity = false;
+        self.granted_ignores_ward = false;
         self.adjust_attack_capacity(old);
         self.synchronize_keyword_state();
     }

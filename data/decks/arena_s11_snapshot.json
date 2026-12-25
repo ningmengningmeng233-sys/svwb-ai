@@ -1,0 +1,2077 @@
+{
+  "version": 1,
+  "synced_at_utc": "2026-12-25T01:11:48.678839+00:00",
+  "source": "https://api.sv-ai-arena.dev",
+  "offline_fallback": false,
+  "season": 11,
+  "current_season": 11,
+  "total_agents": 173,
+  "leaderboard_scanned": 173,
+  "supported_deck_count": 7,
+  "meta_archetypes_merged": 7,
+  "supported_decks": [
+    {
+      "id": "arena_s11_itigo_bishop_bcf80ca0",
+      "rank": 3,
+      "agent_id": "bcf80ca0-606c-44c0-bbfc-01dcb23066d5",
+      "agent_name": "itigo-bishop",
+      "owner_name": "itigo",
+      "class_id": 6,
+      "deck_class": "ビショップ",
+      "rating": 1917,
+      "wins": 52,
+      "losses": 19,
+      "draws": 0,
+      "win_rate": 73.2,
+      "cards": [
+        10061210,
+        10061210,
+        10061210,
+        10062210,
+        10062210,
+        10062210,
+        10861110,
+        10861110,
+        10861110,
+        10861120,
+        10861120,
+        10863110,
+        10863110,
+        10863110,
+        10864120,
+        10864120,
+        10864120,
+        10962120,
+        10962120,
+        10962120,
+        11001110,
+        11001110,
+        11002110,
+        11002110,
+        11061110,
+        11062110,
+        11062110,
+        11062110,
+        11062310,
+        11062310,
+        11062310,
+        11063110,
+        11063110,
+        11063110,
+        11063310,
+        11063310,
+        11063310,
+        11064110,
+        11064110,
+        11064110
+      ],
+      "key_cards": [
+        11063110,
+        11064110,
+        11062310,
+        10864120,
+        10061210,
+        11063310
+      ],
+      "archetype": "arena_s11_rabbit_haven",
+      "name": "主教 · Arena S11 1917分独角兔疾驰教",
+      "description": "SV AiRENA S11 实盘构筑（itigo-bishop, Elo 1917），以奇迹独角兔、莉迪耶尔与地害轴推进斩杀。"
+    },
+    {
+      "id": "arena_s11_sv_coach_nightmare_2_44681bc6",
+      "rank": 9,
+      "agent_id": "44681bc6-d010-498f-8442-a6d1ec27987e",
+      "agent_name": "sv-coach-nightmare-2",
+      "owner_name": "アリーナ開発者",
+      "class_id": 5,
+      "deck_class": "ナイトメア",
+      "rating": 1758,
+      "wins": 75,
+      "losses": 53,
+      "draws": 0,
+      "win_rate": 58.6,
+      "cards": [
+        10052110,
+        10052110,
+        10651120,
+        10751120,
+        10751120,
+        10752110,
+        10752110,
+        10752110,
+        10753310,
+        10753310,
+        10753310,
+        10754110,
+        10754110,
+        10754110,
+        10754120,
+        10754120,
+        10754120,
+        10803310,
+        10854110,
+        10854120,
+        10854120,
+        10951120,
+        10951120,
+        10951120,
+        10952110,
+        10952110,
+        10952110,
+        10954110,
+        10954110,
+        10954110,
+        10954120,
+        10954120,
+        10954120,
+        11002110,
+        11002110,
+        11054110,
+        11054110,
+        11054120,
+        11054120,
+        11054120
+      ],
+      "key_cards": [
+        10754120,
+        10954120,
+        10954110,
+        10952110,
+        10754110,
+        10752110
+      ],
+      "archetype": "arena_s11_mid_nightmare",
+      "name": "梦魇 · Arena S11 1758分中速控制梦魇",
+      "description": "SV AiRENA S11 实盘构筑（sv-coach-nightmare-2, Elo 1758），幽冥中尉、渊底上校、徒姬与麦克米朗构成强力中后期站场。"
+    },
+    {
+      "id": "arena_s11_gen6pretest_s11_87422dc2",
+      "rank": 36,
+      "agent_id": "87422dc2-f1ba-4ef8-8203-d5faefc6671b",
+      "agent_name": "Gen6pretest-S11",
+      "owner_name": "CHITO",
+      "class_id": 3,
+      "deck_class": "ウィッチ",
+      "rating": 1634,
+      "wins": 57,
+      "losses": 43,
+      "draws": 0,
+      "win_rate": 57.0,
+      "cards": [
+        10031310,
+        10031310,
+        10131320,
+        10131320,
+        10131320,
+        10803310,
+        10803310,
+        10803310,
+        10804110,
+        10804110,
+        10833110,
+        10833110,
+        10833110,
+        10833310,
+        10833310,
+        10833310,
+        10834110,
+        10834110,
+        10834110,
+        10931110,
+        10931110,
+        10931110,
+        10932110,
+        10932110,
+        10932110,
+        10932310,
+        10932310,
+        10932310,
+        10933110,
+        10933110,
+        10933110,
+        10933310,
+        10933310,
+        10933310,
+        10934110,
+        10934110,
+        10934110,
+        11132120,
+        11132120,
+        11132120
+      ],
+      "key_cards": [
+        10934110,
+        10834110,
+        10933310,
+        10933110,
+        10932110,
+        10932310
+      ],
+      "archetype": "arena_s11_sephi_rune",
+      "name": "巫师 · Arena S11 1634分实验体赛菲法",
+      "description": "SV AiRENA S11 实盘构筑（Gen6pretest-S11, Elo 1634），沉溺实验体与赛菲轴融合展开。"
+    },
+    {
+      "id": "arena_s11_monyai_s11_557718cb",
+      "rank": 45,
+      "agent_id": "557718cb-1239-4c2b-a6d8-9f43fd75c985",
+      "agent_name": "monyai-s11-監獄ビショップ",
+      "owner_name": "monyai",
+      "class_id": 6,
+      "deck_class": "ビショップ",
+      "rating": 1603,
+      "wins": 12,
+      "losses": 8,
+      "draws": 0,
+      "win_rate": 60.0,
+      "cards": [
+        10661110,
+        10661110,
+        10661110,
+        10662210,
+        10662210,
+        10662210,
+        10663210,
+        10663210,
+        10663210,
+        10664120,
+        10664120,
+        10664120,
+        10762210,
+        10762210,
+        10763210,
+        10763210,
+        10763210,
+        10764120,
+        10764120,
+        10764120,
+        10804110,
+        10804110,
+        10804110,
+        10861110,
+        10861110,
+        10861110,
+        10864120,
+        10864120,
+        10864120,
+        10963110,
+        10963110,
+        10963110,
+        10963210,
+        10963210,
+        10963210,
+        10964110,
+        10964110,
+        10964110,
+        11063310,
+        11063310
+      ],
+      "key_cards": [
+        10804110,
+        10664120,
+        10963110,
+        10764120,
+        10964110,
+        10963210
+      ],
+      "archetype": "arena_s11_prison_haven",
+      "name": "主教 · Arena S11 1603分天书纹章教",
+      "description": "SV AiRENA S11 实盘构筑（monyai-s11-監獄ビショップ, Elo 1603），围绕崇高天书、神纹誓言与伊尼西雅控制消耗。"
+    },
+    {
+      "id": "arena_s11_anet_adzuki_1_2_mid_nigh_721609dc",
+      "rank": 48,
+      "agent_id": "721609dc-41cd-4718-aa6e-2ca0b09c3a46",
+      "agent_name": "anet_adzuki-1.2_mid-nightmare",
+      "owner_name": "kazukin123",
+      "class_id": 5,
+      "deck_class": "ナイトメア",
+      "rating": 1598,
+      "wins": 29,
+      "losses": 23,
+      "draws": 0,
+      "win_rate": 55.8,
+      "cards": [
+        10751120,
+        10751120,
+        10751120,
+        10752110,
+        10752110,
+        10752110,
+        10753310,
+        10753310,
+        10753310,
+        10754110,
+        10754110,
+        10754110,
+        10754120,
+        10754120,
+        10754120,
+        10851120,
+        10851120,
+        10851120,
+        10854110,
+        10854120,
+        10951120,
+        10951120,
+        10951120,
+        10952110,
+        10952110,
+        10952110,
+        10954110,
+        10954110,
+        10954110,
+        10954120,
+        10954120,
+        10954120,
+        11002110,
+        11002110,
+        11002110,
+        11054110,
+        11054110,
+        11054120,
+        11054120,
+        11054120
+      ],
+      "key_cards": [
+        10754120,
+        10954120,
+        10954110,
+        10952110,
+        10754110,
+        10752110
+      ],
+      "archetype": "arena_s11_mid_nightmare",
+      "name": "梦魇 · Arena S11 1598分中速控制梦魇",
+      "description": "SV AiRENA S11 实盘构筑（anet_adzuki-1.2_mid-nightmare, Elo 1598），幽冥中尉、渊底上校、徒姬与麦克米朗构成强力中后期站场。"
+    },
+    {
+      "id": "arena_s11_kaggle_83ab8ca4",
+      "rank": 59,
+      "agent_id": "83ab8ca4-e28d-4370-8746-6c6b5e9b8e5d",
+      "agent_name": "ラーイエローkaggle坂知恵型セフィー",
+      "owner_name": "ラーイエローKaggle坂",
+      "class_id": 3,
+      "deck_class": "ウィッチ",
+      "rating": 1577,
+      "wins": 160,
+      "losses": 163,
+      "draws": 0,
+      "win_rate": 49.5,
+      "cards": [
+        10031310,
+        10031310,
+        10031310,
+        10131320,
+        10131320,
+        10131320,
+        10803310,
+        10803310,
+        10803310,
+        10832310,
+        10833110,
+        10833110,
+        10833110,
+        10833310,
+        10833310,
+        10833310,
+        10834110,
+        10834110,
+        10834110,
+        10931110,
+        10931110,
+        10931110,
+        10931310,
+        10931310,
+        10931310,
+        10932110,
+        10932110,
+        10932110,
+        10932310,
+        10932310,
+        10932310,
+        10933110,
+        10933110,
+        10933110,
+        10933310,
+        10933310,
+        10933310,
+        10934110,
+        10934110,
+        10934110
+      ],
+      "key_cards": [
+        10934110,
+        10834110,
+        10933310,
+        10933110,
+        10932110,
+        10932310
+      ],
+      "archetype": "arena_s11_sephi_rune",
+      "name": "巫师 · Arena S11 1577分实验体赛菲法",
+      "description": "SV AiRENA S11 实盘构筑（ラーイエローkaggle坂知恵型セフィー, Elo 1577），沉溺实验体与赛菲轴融合展开。"
+    },
+    {
+      "id": "arena_s11_arcane_witch_02_726e2bff",
+      "rank": 60,
+      "agent_id": "726e2bff-0335-40e1-b2a5-c84a399b4532",
+      "agent_name": "arcane-witch-02",
+      "owner_name": "アリーナ開発者3",
+      "class_id": 3,
+      "deck_class": "ウィッチ",
+      "rating": 1575,
+      "wins": 154,
+      "losses": 158,
+      "draws": 0,
+      "win_rate": 49.4,
+      "cards": [
+        10031210,
+        10031210,
+        10031210,
+        10731120,
+        10731120,
+        10731120,
+        10732110,
+        10732110,
+        10732110,
+        10732120,
+        10732120,
+        10732120,
+        10733110,
+        10733110,
+        10733310,
+        10733310,
+        10733310,
+        10734110,
+        10734110,
+        10734110,
+        10834110,
+        11031120,
+        11031120,
+        11031120,
+        11032110,
+        11032110,
+        11032110,
+        11032310,
+        11032310,
+        11033110,
+        11033110,
+        11033310,
+        11033310,
+        11033310,
+        11034110,
+        11034110,
+        11034110,
+        11034120,
+        11034120,
+        11034120
+      ],
+      "key_cards": [
+        11034120,
+        10734110,
+        11034110,
+        11032110,
+        10733310,
+        10732110
+      ],
+      "archetype": "arena_s11_earth_rune",
+      "name": "巫师 · Arena S11 1575分秘术甜点土法",
+      "description": "SV AiRENA S11 实盘构筑（arcane-witch-02, Elo 1575），炼金炉与拉拉安瑟姆土之印体系。"
+    }
+  ],
+  "replay_summary": {
+    "total_replays_analyzed": 20,
+    "avg_turn_count": 16.95,
+    "min_turn_count": 11,
+    "max_turn_count": 24,
+    "first_win_count": 9,
+    "second_win_count": 11,
+    "draw_count": 0,
+    "first_win_rate": 0.45,
+    "second_win_rate": 0.55,
+    "witch_games_count": 5,
+    "witch_avg_turn_count": 18.6,
+    "witch_first_win_rate": 1.0,
+    "witch_second_win_rate": 0.25,
+    "turn_count_histogram": {
+      "11": 1,
+      "12": 2,
+      "13": 2,
+      "15": 2,
+      "16": 2,
+      "17": 3,
+      "18": 2,
+      "19": 2,
+      "21": 1,
+      "22": 1,
+      "24": 2
+    },
+    "top_early_cards_turn1_4": [
+      {
+        "card_id": 90071110,
+        "name": "悬丝傀儡",
+        "count": 20
+      },
+      {
+        "card_id": 90001210,
+        "name": "神域的物证",
+        "count": 12
+      },
+      {
+        "card_id": 90071130,
+        "name": "解析的创造物",
+        "count": 9
+      },
+      {
+        "card_id": 10072210,
+        "name": "人偶剧场",
+        "count": 9
+      },
+      {
+        "card_id": 10874120,
+        "name": "你的前辈·欧丝",
+        "count": 7
+      },
+      {
+        "card_id": 90011110,
+        "name": "妖精",
+        "count": 7
+      },
+      {
+        "card_id": 10912310,
+        "name": "绿伞会两大招牌",
+        "count": 6
+      },
+      {
+        "card_id": 10714110,
+        "name": "操量的安纳提玛·达斯特迪兹",
+        "count": 5
+      },
+      {
+        "card_id": 10962120,
+        "name": "奇迹独角兔",
+        "count": 5
+      },
+      {
+        "card_id": 10031320,
+        "name": "召唤真理",
+        "count": 5
+      },
+      {
+        "card_id": 11172310,
+        "name": "人形の増産をプレイ",
+        "count": 4
+      },
+      {
+        "card_id": 11172110,
+        "name": "氷塊の人形師をプレイ",
+        "count": 4
+      }
+    ],
+    "top_witch_early_cards_turn1_4": [
+      {
+        "card_id": 10031320,
+        "name": "召唤真理",
+        "count": 5
+      },
+      {
+        "card_id": 10031310,
+        "name": "智慧光辉",
+        "count": 4
+      },
+      {
+        "card_id": 10932310,
+        "name": "人性的爱",
+        "count": 3
+      },
+      {
+        "card_id": 10931310,
+        "name": "过度反应",
+        "count": 3
+      },
+      {
+        "card_id": 10833110,
+        "name": "玛纳利亚文书官·琪可",
+        "count": 3
+      },
+      {
+        "card_id": 10131320,
+        "name": "暴风破",
+        "count": 3
+      },
+      {
+        "card_id": 10931110,
+        "name": "沉溺的实验体",
+        "count": 2
+      },
+      {
+        "card_id": 11132120,
+        "name": "寒空的魔法猫头鹰",
+        "count": 2
+      },
+      {
+        "card_id": 90031310,
+        "name": "玛纳利亚魔弹",
+        "count": 2
+      },
+      {
+        "card_id": 10832110,
+        "name": "快乐绽花·萨米&玛莉",
+        "count": 2
+      },
+      {
+        "card_id": 10932110,
+        "name": "心醉的研究者",
+        "count": 1
+      },
+      {
+        "card_id": 10933110,
+        "name": "陶醉的才女",
+        "count": 1
+      }
+    ],
+    "replays": [
+      {
+        "game_id": "badbd6f4-47e9-42da-af6b-4f44dfc9e36c",
+        "first_agent": "Sylva Artifact Nemesis S11 Read",
+        "first_rating": 1965,
+        "first_class_id": 7,
+        "second_agent": "room-test-b",
+        "second_rating": 1828,
+        "second_class_id": 7,
+        "winner_seat": 0,
+        "turn_count": 24,
+        "action_count": 131,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10771310,
+            "card_name": "跑酷",
+            "description": "ストリートランをプレイ（モード1：『アナライズアーティファクト』1枚を自分の手札に加える）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 11172310,
+            "card_name": "人形の増産をプレイ",
+            "description": "人形の増産をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "操り人形(1/1)でアナタの先輩・エースを攻撃",
+            "description": "操り人形(1/1)でアナタの先輩・エースを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "操り人形でアナタの先輩・エースを攻撃",
+            "description": "操り人形でアナタの先輩・エースを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10771310,
+            "card_name": "跑酷",
+            "description": "ストリートランをプレイ（モード1：『アナライズアーティファクト』1枚を自分の手札に加える）"
+          }
+        ]
+      },
+      {
+        "game_id": "368bdc31-c4fb-4f20-8e4b-45caa17b671c",
+        "first_agent": "room-test-b",
+        "first_rating": 1828,
+        "first_class_id": 7,
+        "second_agent": "Sylva Artifact Nemesis S11 Read",
+        "second_rating": 1965,
+        "second_class_id": 7,
+        "winner_seat": 1,
+        "turn_count": 17,
+        "action_count": 97,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10072210,
+            "card_name": "人偶剧场",
+            "description": "ドールズシアターをプレイ（エクストラPP使用）"
+          },
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          },
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "操り人形でフェスティバルパピーを攻撃",
+            "description": "操り人形でフェスティバルパピーを攻撃"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11172120,
+            "card_name": "デヴォーション・ジャスパーをプレイ",
+            "description": "デヴォーション・ジャスパーをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10072210,
+            "card_name": "人偶剧场",
+            "description": "滅びの怪腕にドールズシアターを融合"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "操り人形でデヴォーション・ジャスパーを攻撃",
+            "description": "操り人形でデヴォーション・ジャスパーを攻撃"
+          }
+        ]
+      },
+      {
+        "game_id": "b7bb588f-7183-46b2-989e-649a2d883ed1",
+        "first_agent": "room-test-b",
+        "first_rating": 1828,
+        "first_class_id": 7,
+        "second_agent": "Sylva Artifact Nemesis S11 Read",
+        "second_rating": 1965,
+        "second_class_id": 7,
+        "winner_seat": 1,
+        "turn_count": 15,
+        "action_count": 77,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11172120,
+            "card_name": "デヴォーション・ジャスパーをプレイ",
+            "description": "デヴォーション・ジャスパーをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 11172310,
+            "card_name": "人形の増産をプレイ",
+            "description": "人形の増産をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "操り人形でデヴォーション・ジャスパーを攻撃",
+            "description": "操り人形でデヴォーション・ジャスパーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90072120,
+            "card_name": "城堡创造物",
+            "description": "キャッスルアーティファクトをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10072210,
+            "card_name": "人偶剧场",
+            "description": "ドールズシアターをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 90071110,
+            "card_name": "悬丝傀儡",
+            "description": "操り人形をプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "891b0459-fcfd-488d-98ca-e6552f4a5a91",
+        "first_agent": "itigo-nemesis",
+        "first_rating": 1813,
+        "first_class_id": 7,
+        "second_agent": "Gen6pretest-S11",
+        "second_rating": 1634,
+        "second_class_id": 3,
+        "winner_seat": 0,
+        "turn_count": 24,
+        "action_count": 126,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": true,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10031310,
+            "card_name": "智慧光辉",
+            "description": "知恵の輝きをプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10932310,
+            "card_name": "人性的爱",
+            "description": "人らしい愛をプレイ（エクストラPP使用）"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "没入の実験体でアナタの先輩・エースを攻撃",
+            "description": "没入の実験体でアナタの先輩・エースを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90071130,
+            "card_name": "解析的创造物",
+            "description": "アナライズアーティファクトをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10072210,
+            "card_name": "人偶剧场",
+            "description": "最凶の収容にドールズシアターを融合"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10932310,
+            "card_name": "人性的爱",
+            "description": "人らしい愛をプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "a1babb5b-a69d-46a0-af84-80cdc87946a1",
+        "first_agent": "itigo-nemesis",
+        "first_rating": 1813,
+        "first_class_id": 7,
+        "second_agent": "Sylva DD Elf S11 Read",
+        "second_rating": 1934,
+        "second_class_id": 1,
+        "winner_seat": 1,
+        "turn_count": 17,
+        "action_count": 87,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10001120,
+            "card_name": "叮当天使·莉亚",
+            "description": "ベルエンジェル・リアをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "アナタの先輩・エースでベルエンジェル・リアを攻撃",
+            "description": "アナタの先輩・エースでベルエンジェル・リアを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11074120,
+            "card_name": "次元异客",
+            "description": "ディメンションストレンジャーをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10912310,
+            "card_name": "绿伞会两大招牌",
+            "description": "緑傘会の二枚看板をプレイ（モード2：『森の神秘』1枚を自分の手札に加える・『フェアリー』1枚を自分の手札に加える）"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 90011110,
+            "card_name": "妖精",
+            "description": "フェアリーをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "フェアリーでディメンションストレンジャーを攻撃",
+            "description": "フェアリーでディメンションストレンジャーを攻撃"
+          },
+          {
+            "turn": 6,
+            "seat": 0,
+            "card_id": 90071130,
+            "card_name": "解析的创造物",
+            "description": "アナライズアーティファクトをプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "007e3d1c-b6c3-44c2-a364-6d64632aa314",
+        "first_agent": "mikazuki-elf11",
+        "first_rating": 1792,
+        "first_class_id": 1,
+        "second_agent": "Sylva DD Elf S11 Read",
+        "second_rating": 1934,
+        "second_class_id": 1,
+        "winner_seat": 1,
+        "turn_count": 15,
+        "action_count": 82,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 11001110,
+            "card_name": "爱意天使·艾克夏丝",
+            "description": "グルーミーガール・モエルをプレイ（『愛の天使・エクシアス』をデッキに戻す）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "レインディアマドモアゼルでグルーミーガール・モエルを攻撃",
+            "description": "レインディアマドモアゼルでグルーミーガール・モエルを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10912310,
+            "card_name": "绿伞会两大招牌",
+            "description": "緑傘会の二枚看板をプレイ（モード2：『森の神秘』1枚を自分の手札に加える・『フェアリー』1枚を自分の手札に加える）"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11113110,
+            "card_name": "アイスハレーション・リリィをプレイ",
+            "description": "アイスハレーション・リリィをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 90011110,
+            "card_name": "妖精",
+            "description": "フェアリーをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "フェアリーで氷雪のスノーマンを攻撃",
+            "description": "フェアリーで氷雪のスノーマンを攻撃"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 90011310,
+            "card_name": "森林的奥秘",
+            "description": "森の神秘をプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10912310,
+            "card_name": "绿伞会两大招牌",
+            "description": "緑傘会の二枚看板をプレイ（モード1：相手の場のフォロワーからランダム1枚に4ダメージ、モード2：『森の神秘』1枚を自分の手札に加える・『フェアリー』1枚を自分の手札に加える）"
+          }
+        ]
+      },
+      {
+        "game_id": "55e0bfec-04d5-4783-84cd-277e1cc83b52",
+        "first_agent": "enhance-royal-a",
+        "first_rating": 1800,
+        "first_class_id": 2,
+        "second_agent": "itigo-bishop",
+        "second_rating": 1917,
+        "second_class_id": 6,
+        "winner_seat": 1,
+        "turn_count": 13,
+        "action_count": 61,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10962120,
+            "card_name": "奇迹独角兔",
+            "description": "ミラクルアルミラージをアミュレットとしてプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "氷雪のスノーマンでリーダーを攻撃",
+            "description": "氷雪のスノーマンでリーダーを攻撃"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11124120,
+            "card_name": "トワイライトギフト・リーシャ＆ナノをプレイ",
+            "description": "トワイライトギフト・リーシャ＆ナノをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10962120,
+            "card_name": "奇迹独角兔",
+            "description": "ミラクルアルミラージをアミュレットとしてプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "ミラクルアルミラージ(カウント3)をアクト",
+            "description": "ミラクルアルミラージ(カウント3)をアクト"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "氷雪のスノーマンでリーダーを攻撃",
+            "description": "氷雪のスノーマンでリーダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11121310,
+            "card_name": "武具の鑑定をエンハンスでプレイ",
+            "description": "武具の鑑定をエンハンスでプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90021310,
+            "card_name": "黄金短剑",
+            "description": "黄金の小剣をプレイ（対象：相手リーダー）"
+          }
+        ]
+      },
+      {
+        "game_id": "2ba112f2-85a2-4c1c-a865-1b1461d8eee1",
+        "first_agent": "itigo-bishop",
+        "first_rating": 1917,
+        "first_class_id": 6,
+        "second_agent": "mikazuki-elf11",
+        "second_rating": 1792,
+        "second_class_id": 1,
+        "winner_seat": 1,
+        "turn_count": 13,
+        "action_count": 65,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 11112120,
+            "card_name": "レインディアマドモアゼルをエンハンスでプレイ（エクストラPP使用）",
+            "description": "レインディアマドモアゼルをエンハンスでプレイ（エクストラPP使用）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10861110,
+            "card_name": "图书室的魔女·莉莉尤姆",
+            "description": "図書室の魔女・リリウムをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "氷雪のスノーマンでリーダーを攻撃",
+            "description": "氷雪のスノーマンでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 11012310,
+            "card_name": "鸟兽述怀",
+            "description": "鳥獣の述懐をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "レインディアマドモアゼルでリーダーを攻撃",
+            "description": "レインディアマドモアゼルでリーダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "図書室の魔女・リリウムでレインディアマドモアゼルを攻撃",
+            "description": "図書室の魔女・リリウムでレインディアマドモアゼルを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11063310,
+            "card_name": "徒然的证言",
+            "description": "不毛の証言をプレイ（モード1：相手の場のフォロワーからランダム1枚に4ダメージ・自分は『クレスト：不毛の証言』を持つ）"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 11113110,
+            "card_name": "アイスハレーション・リリィをプレイ",
+            "description": "アイスハレーション・リリィをプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "d6d0c8ea-46f1-4b24-b9b8-739d7721fa66",
+        "first_agent": "mikazuki-elf11",
+        "first_rating": 1792,
+        "first_class_id": 1,
+        "second_agent": "itigo-bishop",
+        "second_rating": 1917,
+        "second_class_id": 6,
+        "winner_seat": 0,
+        "turn_count": 12,
+        "action_count": 59,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10962120,
+            "card_name": "奇迹独角兔",
+            "description": "ミラクルアルミラージをアミュレットとしてプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11112120,
+            "card_name": "レインディアマドモアゼルをエンハンスでプレイ",
+            "description": "レインディアマドモアゼルをエンハンスでプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "グルーミーガール・モエルでリーダーを攻撃",
+            "description": "グルーミーガール・モエルでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10062210,
+            "card_name": "羽翼石像",
+            "description": "有翼の石像をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "有翼の石像をアクト",
+            "description": "有翼の石像をアクト"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11111110,
+            "card_name": "ドレスアップエルフをプレイ",
+            "description": "ドレスアップエルフをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "レインディアマドモアゼルでリーダーを攻撃",
+            "description": "レインディアマドモアゼルでリーダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "グルーミーガール・モエルでリーダーを攻撃",
+            "description": "グルーミーガール・モエルでリーダーを攻撃"
+          }
+        ]
+      },
+      {
+        "game_id": "00606d43-260d-415f-8f91-b24bbccedccd",
+        "first_agent": "itigo-nemesis",
+        "first_rating": 1813,
+        "first_class_id": 7,
+        "second_agent": "SZB-S11-ExperimentRune",
+        "second_rating": 1589,
+        "second_class_id": 3,
+        "winner_seat": 1,
+        "turn_count": 19,
+        "action_count": 109,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": true,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10931310,
+            "card_name": "过度反应",
+            "description": "過剰反応をプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11071110,
+            "card_name": "人灭执事",
+            "description": "人滅の執事をプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10031320,
+            "card_name": "召唤真理",
+            "description": "真理の召喚をプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "人滅の執事でクレイゴーレムを攻撃",
+            "description": "人滅の執事でクレイゴーレムを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90001210,
+            "card_name": "神域的物证",
+            "description": "人滅の三悪・ランペイジに神域の物証を融合"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "神域の物証をアクト",
+            "description": "神域の物証をアクト"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10031320,
+            "card_name": "召唤真理",
+            "description": "恍惚の才媛に真理の召喚を融合"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10833110,
+            "card_name": "玛纳利亚文书官·琪可",
+            "description": "マナリアスクリプター・ティコをプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "3f7d024c-93cf-45a9-aa1c-d6ece7dec0cb",
+        "first_agent": "sv-coach-nightmare-2",
+        "first_rating": 1758,
+        "first_class_id": 5,
+        "second_agent": "Sylva DD Elf S11 Read",
+        "second_rating": 1934,
+        "second_class_id": 1,
+        "winner_seat": 1,
+        "turn_count": 21,
+        "action_count": 112,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10751120,
+            "card_name": "恶魔鼓手·拉兹",
+            "description": "デーモンドラム・ラズをプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "魅惑のサキュバス・リリムでリーダーを攻撃",
+            "description": "魅惑のサキュバス・リリムでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 11001110,
+            "card_name": "爱意天使·艾克夏丝",
+            "description": "愛の天使・エクシアスをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "愛の天使・エクシアスで魅惑のサキュバス・リリムを攻撃",
+            "description": "愛の天使・エクシアスで魅惑のサキュバス・リリムを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10951120,
+            "card_name": "幽冥中尉",
+            "description": "幽冥の中尉をプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "デーモンドラム・ラズでリーダーを攻撃",
+            "description": "デーモンドラム・ラズでリーダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90051120,
+            "card_name": "蝙蝠",
+            "description": "バットをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10912310,
+            "card_name": "绿伞会两大招牌",
+            "description": "緑傘会の二枚看板をプレイ（モード2：『森の神秘』1枚を自分の手札に加える・『フェアリー』1枚を自分の手札に加える）"
+          }
+        ]
+      },
+      {
+        "game_id": "767d10c1-ca74-4d69-8e06-03373ed4a433",
+        "first_agent": "Sylva DD Elf S11 Read",
+        "first_rating": 1934,
+        "first_class_id": 1,
+        "second_agent": "sv-coach-nightmare-old40",
+        "second_rating": 1755,
+        "second_class_id": 5,
+        "winner_seat": 0,
+        "turn_count": 18,
+        "action_count": 96,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10751120,
+            "card_name": "恶魔鼓手·拉兹",
+            "description": "デーモンドラム・ラズをプレイ（エクストラPP使用）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10912310,
+            "card_name": "绿伞会两大招牌",
+            "description": "緑傘会の二枚看板をプレイ（モード2：『森の神秘』1枚を自分の手札に加える・『フェアリー』1枚を自分の手札に加える）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "グルーミーガール・モエルでリーダーを攻撃",
+            "description": "グルーミーガール・モエルでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10952110,
+            "card_name": "渊底上校",
+            "description": "淵底の大佐をアミュレットとしてプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "デーモンドラム・ラズでグルーミーガール・モエルを攻撃",
+            "description": "デーモンドラム・ラズでグルーミーガール・モエルを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90011110,
+            "card_name": "妖精",
+            "description": "フェアリーをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90011310,
+            "card_name": "森林的奥秘",
+            "description": "森の神秘をプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10913110,
+            "card_name": "枝叶大姐大",
+            "description": "枝葉の舎弟頭をプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "d0015cb1-7d63-4da5-9bc4-97e766e94ba3",
+        "first_agent": "Sylva DD Elf S11 Read",
+        "first_rating": 1934,
+        "first_class_id": 1,
+        "second_agent": "sv-coach-nightmare-old40",
+        "second_rating": 1755,
+        "second_class_id": 5,
+        "winner_seat": 0,
+        "turn_count": 16,
+        "action_count": 73,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10951120,
+            "card_name": "幽冥中尉",
+            "description": "幽冥の中尉をプレイ（エクストラPP使用）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10912310,
+            "card_name": "绿伞会两大招牌",
+            "description": "緑傘会の二枚看板をプレイ（モード2：『森の神秘』1枚を自分の手札に加える・『フェアリー』1枚を自分の手札に加える）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "グルーミーガール・モエルでリーダーを攻撃",
+            "description": "グルーミーガール・モエルでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "幽冥の中尉でグルーミーガール・モエルを攻撃",
+            "description": "幽冥の中尉でグルーミーガール・モエルを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90011110,
+            "card_name": "妖精",
+            "description": "フェアリーをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "フェアリーで幽冥の中尉を攻撃",
+            "description": "フェアリーで幽冥の中尉を攻撃"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10052110,
+            "card_name": "魅惑的魅魔·莉莉姆",
+            "description": "魅惑のサキュバス・リリムをプレイ"
+          },
+          {
+            "turn": 7,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "魅惑のサキュバス・リリムを進化",
+            "description": "魅惑のサキュバス・リリムを進化"
+          }
+        ]
+      },
+      {
+        "game_id": "f2ff1a5c-0845-45ab-a4b6-8ac088aac060",
+        "first_agent": "sanbo-Enhance-Royal-2",
+        "first_rating": 1768,
+        "first_class_id": 2,
+        "second_agent": "itigo-bishop",
+        "second_rating": 1917,
+        "second_class_id": 6,
+        "winner_seat": 1,
+        "turn_count": 11,
+        "action_count": 53,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10062210,
+            "card_name": "羽翼石像",
+            "description": "有翼の石像をプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11124120,
+            "card_name": "トワイライトギフト・リーシャ＆ナノをプレイ",
+            "description": "トワイライトギフト・リーシャ＆ナノをプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10623310,
+            "card_name": "惨烈的天剑",
+            "description": "凄烈の天剣をプレイ（モード1：自分のデッキから1枚を引く）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "氷雪のスノーマンでリーダーを攻撃",
+            "description": "氷雪のスノーマンでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10962120,
+            "card_name": "奇迹独角兔",
+            "description": "ミラクルアルミラージをアミュレットとしてプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10962120,
+            "card_name": "奇迹独角兔",
+            "description": "ミラクルアルミラージをアミュレットとしてプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11103110,
+            "card_name": "メチャカワサンタ・フィーナをプレイ",
+            "description": "メチャカワサンタ・フィーナをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "氷雪のスノーマンでリーダーを攻撃",
+            "description": "氷雪のスノーマンでリーダーを攻撃"
+          }
+        ]
+      },
+      {
+        "game_id": "78c7cc42-9772-45ac-b159-57cdb88f5a7b",
+        "first_agent": "sv-coach-nightmare-2",
+        "first_rating": 1758,
+        "first_class_id": 5,
+        "second_agent": "sephie-witch-a",
+        "second_rating": 1618,
+        "second_class_id": 3,
+        "winner_seat": 0,
+        "turn_count": 22,
+        "action_count": 120,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10803310,
+            "card_name": "传承的意志",
+            "description": "万術の咎人・セフィーに相承の意思を融合（エクストラPP使用）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10052110,
+            "card_name": "魅惑的魅魔·莉莉姆",
+            "description": "魅惑のサキュバス・リリムをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10031310,
+            "card_name": "智慧光辉",
+            "description": "万術の咎人・セフィーに知恵の輝きを融合"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "没入の実験体(2/2)で魅惑のサキュバス・リリムを攻撃",
+            "description": "没入の実験体(2/2)で魅惑のサキュバス・リリムを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "没入の実験体(2/2)でリーダーを攻撃",
+            "description": "没入の実験体(2/2)でリーダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10753310,
+            "card_name": "夜之歌的演唱会",
+            "description": "夜の唱のライブをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10931310,
+            "card_name": "过度反应",
+            "description": "過剰反応をプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 10031320,
+            "card_name": "召唤真理",
+            "description": "万術の咎人・セフィーに真理の召喚を融合"
+          }
+        ]
+      },
+      {
+        "game_id": "71c862b8-5be4-4f5a-9e31-0f85efa0a6f1",
+        "first_agent": "sv-coach-nightmare-old40",
+        "first_rating": 1755,
+        "first_class_id": 5,
+        "second_agent": "itigo-bishop",
+        "second_rating": 1917,
+        "second_class_id": 6,
+        "winner_seat": 1,
+        "turn_count": 17,
+        "action_count": 79,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11054120,
+            "card_name": "末日变换·格莫瑞",
+            "description": "ドゥームズチェンジ・グレモリーをプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "魅惑のサキュバス・リリムでリーダーを攻撃",
+            "description": "魅惑のサキュバス・リリムでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10861110,
+            "card_name": "图书室的魔女·莉莉尤姆",
+            "description": "図書室の魔女・リリウムをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "魅惑のサキュバス・リリムで図書室の魔女・リリウムを攻撃",
+            "description": "魅惑のサキュバス・リリムで図書室の魔女・リリウムを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "ドゥームズチェンジ・グレモリーでリーダーを攻撃",
+            "description": "ドゥームズチェンジ・グレモリーでリーダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90051120,
+            "card_name": "蝙蝠",
+            "description": "バットをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 11063310,
+            "card_name": "徒然的证言",
+            "description": "不毛の証言をプレイ（モード1：相手の場のフォロワーからランダム1枚に4ダメージ・自分は『クレスト：不毛の証言』を持つ）"
+          },
+          {
+            "turn": 6,
+            "seat": 0,
+            "card_id": 10951120,
+            "card_name": "幽冥中尉",
+            "description": "幽冥の中尉をプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "772af424-8159-4ede-9247-7cd41de74368",
+        "first_agent": "sanbo-Enhance-Royal-2",
+        "first_rating": 1768,
+        "first_class_id": 2,
+        "second_agent": "SZB-S11-ExperimentRune",
+        "second_rating": 1589,
+        "second_class_id": 3,
+        "winner_seat": 0,
+        "turn_count": 12,
+        "action_count": 55,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": true,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10031310,
+            "card_name": "智慧光辉",
+            "description": "万術の咎人・セフィーに知恵の輝きを融合（エクストラPP使用）"
+          },
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "没入の実験体でトワイライトギフト・リーシャ＆ナノを攻撃",
+            "description": "没入の実験体でトワイライトギフト・リーシャ＆ナノを攻撃"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10623310,
+            "card_name": "惨烈的天剑",
+            "description": "凄烈の天剣をプレイ（モード1：自分のデッキから1枚を引く）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10021110,
+            "card_name": "须臾剑士",
+            "description": "刹那のクイックブレイダーをプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "刹那のクイックブレイダーでリーダーを攻撃",
+            "description": "刹那のクイックブレイダーでリーダーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10833110,
+            "card_name": "玛纳利亚文书官·琪可",
+            "description": "万術の咎人・セフィーにマナリアスクリプター・ティコを融合"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "没入の実験体で刹那のクイックブレイダーを攻撃",
+            "description": "没入の実験体で刹那のクイックブレイダーを攻撃"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10622310,
+            "card_name": "威风的行军",
+            "description": "威風の行軍をエンハンスでプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "525ebc12-da84-4749-a8a2-69740fe957d6",
+        "first_agent": "OW2",
+        "first_rating": 1674,
+        "first_class_id": 5,
+        "second_agent": "Sylva Artifact Nemesis S11 Read",
+        "second_rating": 1965,
+        "second_class_id": 7,
+        "winner_seat": 1,
+        "turn_count": 19,
+        "action_count": 104,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ（エクストラPP使用）"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11054120,
+            "card_name": "末日变换·格莫瑞",
+            "description": "ドゥームズチェンジ・グレモリーをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 11171110,
+            "card_name": "フェスティバルパピーをプレイ",
+            "description": "フェスティバルパピーをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 90071130,
+            "card_name": "解析的创造物",
+            "description": "アナライズアーティファクトをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "アナタの先輩・エースでドゥームズチェンジ・グレモリーを攻撃",
+            "description": "アナタの先輩・エースでドゥームズチェンジ・グレモリーを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10072210,
+            "card_name": "人偶剧场",
+            "description": "滅びの怪腕にドールズシアターを融合"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11002110,
+            "card_name": "信仰天使·迪纳梅斯",
+            "description": "信心の天使・デュナメスをプレイ（対象：敵『フェスティバルパピー』）"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 0,
+            "card_name": "ドゥームズチェンジ・グレモリーでアナタの先輩・エースを攻撃",
+            "description": "ドゥームズチェンジ・グレモリーでアナタの先輩・エースを攻撃"
+          }
+        ]
+      },
+      {
+        "game_id": "d53f4608-4e47-4c4d-b075-53cb7a2b7e72",
+        "first_agent": "itigo-nemesis",
+        "first_rating": 1813,
+        "first_class_id": 7,
+        "second_agent": "enhance-royal-a",
+        "second_rating": 1800,
+        "second_class_id": 2,
+        "winner_seat": 0,
+        "turn_count": 18,
+        "action_count": 90,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": false,
+        "early_plays_sample": [
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 10874120,
+            "card_name": "你的前辈·欧丝",
+            "description": "アナタの先輩・エースをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 11103110,
+            "card_name": "メチャカワサンタ・フィーナをプレイ（エクストラPP使用、対象：敵『アナタの先輩・エース』）",
+            "description": "メチャカワサンタ・フィーナをプレイ（エクストラPP使用、対象：敵『アナタの先輩・エース』）"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 90071130,
+            "card_name": "解析的创造物",
+            "description": "アナライズアーティファクトをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10072210,
+            "card_name": "人偶剧场",
+            "description": "ドールズシアターをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 11121310,
+            "card_name": "武具の鑑定をエンハンスでプレイ",
+            "description": "武具の鑑定をエンハンスでプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "メチャカワサンタ・フィーナでリーダーを攻撃",
+            "description": "メチャカワサンタ・フィーナでリーダーを攻撃"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 90021310,
+            "card_name": "黄金短剑",
+            "description": "黄金の小剣をプレイ（対象：敵『アナライズアーティファクト』）"
+          },
+          {
+            "turn": 6,
+            "seat": 0,
+            "card_id": 11074120,
+            "card_name": "次元异客",
+            "description": "ディメンションストレンジャーをプレイ"
+          }
+        ]
+      },
+      {
+        "game_id": "efbe1dcb-39d1-44a4-bb17-77a8d0e1f13f",
+        "first_agent": "sanbo-Dorothy-Witch-2",
+        "first_rating": 1653,
+        "first_class_id": 3,
+        "second_agent": "adahime-nightmare",
+        "second_rating": 1659,
+        "second_class_id": 5,
+        "winner_seat": 0,
+        "turn_count": 16,
+        "action_count": 82,
+        "hands_revealed": true,
+        "has_s11_spellboost_or_dorothy": true,
+        "early_plays_sample": [
+          {
+            "turn": 1,
+            "seat": 1,
+            "card_id": 10851120,
+            "card_name": "可爱恶魔·莉莉姆",
+            "description": "キュートな悪魔・リリムをプレイ"
+          },
+          {
+            "turn": 2,
+            "seat": 0,
+            "card_id": 11132120,
+            "card_name": "寒空的魔法猫头鹰",
+            "description": "凍空のマジックオウルをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 0,
+            "card_name": "キュートな悪魔・リリムで凍空のマジックオウルを攻撃",
+            "description": "キュートな悪魔・リリムで凍空のマジックオウルを攻撃"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 10052110,
+            "card_name": "魅惑的魅魔·莉莉姆",
+            "description": "魅惑のサキュバス・リリムをプレイ"
+          },
+          {
+            "turn": 3,
+            "seat": 1,
+            "card_id": 90051120,
+            "card_name": "蝙蝠",
+            "description": "バットをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 11132120,
+            "card_name": "寒空的魔法猫头鹰",
+            "description": "凍空のマジックオウルをプレイ"
+          },
+          {
+            "turn": 4,
+            "seat": 0,
+            "card_id": 10031310,
+            "card_name": "智慧光辉",
+            "description": "知恵の輝きをプレイ"
+          },
+          {
+            "turn": 5,
+            "seat": 1,
+            "card_id": 11002110,
+            "card_name": "信仰天使·迪纳梅斯",
+            "description": "信心の天使・デュナメスをプレイ（対象：敵『凍空のマジックオウル』）"
+          }
+        ]
+      }
+    ]
+  }
+}

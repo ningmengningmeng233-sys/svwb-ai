@@ -139,6 +139,7 @@ impl Engine {
         t.last_words_removed = false;
         t.granted_last_words.clear();
         t.effect_destroy_immunity = false;
+        t.granted_ignores_ward = false;
         t.turn_end_destroy_timings = 0;
         t.turn_end_banish_timings = 0;
         Self::apply_initial_keyword_overrides(t);

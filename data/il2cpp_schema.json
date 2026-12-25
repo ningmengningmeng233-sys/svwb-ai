@@ -403,7 +403,8 @@
       "<ExtraCrests>k__BackingField",
       "<SpecialActionAreaCards>k__BackingField",
       "<PublicRelatedCardStyles>k__BackingField",
-      "<Score>k__BackingField"
+      "<Score>k__BackingField",
+      "<TotalFollowerAttackEnemyLeaderDamage>k__BackingField"
     ]
   },
   "profiles": {
@@ -414,7 +415,7 @@
         "MuMu模拟器x影之诗高清版"
       ],
       "extracted_from_binary": true,
-      "source_metadata": "F:\\pc111015\\MuMu模拟器x影之诗高清版_Data\\il2cpp_data\\Metadata\\global-metadata.dat",
+      "source_metadata": "F:\\pc11110\\MuMu模拟器x影之诗高清版_Data\\il2cpp_data\\Metadata\\global-metadata.dat",
       "battle_root": "BattleManagerBase",
       "player_state": "BattleStatePlayerMpo",
       "hand_card": "BattleHandCardMpo",
@@ -823,7 +824,8 @@
           "<ExtraCrests>k__BackingField",
           "<SpecialActionAreaCards>k__BackingField",
           "<PublicRelatedCardStyles>k__BackingField",
-          "<Score>k__BackingField"
+          "<Score>k__BackingField",
+          "<TotalFollowerAttackEnemyLeaderDamage>k__BackingField"
         ]
       }
     },
@@ -949,7 +951,8 @@
           "<ExtraCrests>k__BackingField",
           "<SpecialActionAreaCards>k__BackingField",
           "<PublicRelatedCardStyles>k__BackingField",
-          "<Score>k__BackingField"
+          "<Score>k__BackingField",
+          "<TotalFollowerAttackEnemyLeaderDamage>k__BackingField"
         ],
         "BattleHandCardMpo": [
           "<UniqueId>k__BackingField",

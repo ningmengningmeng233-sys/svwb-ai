@@ -57,6 +57,7 @@ class EntityActionNet(nn.Module):
         n_layers: int = 3,
         nhead: int | None = None,
         action_dim: int = ACTION_DIM,
+        use_discrete_hand_emb: bool = False,
     ) -> None:
         super().__init__()
         self.vocab_size = int(vocab_size)
@@ -64,6 +65,7 @@ class EntityActionNet(nn.Module):
         self.n_layers = int(n_layers)
         self.nhead = _resolve_nhead(self.d_model, nhead)
         self.action_dim = int(action_dim)
+        self.use_discrete_hand_emb = bool(use_discrete_hand_emb)
 
         # 所有卡牌槽位共享同一份词表嵌入（0 = 空槽）
         self.card_emb = nn.Embedding(self.vocab_size, self.d_model, padding_idx=0)
@@ -71,6 +73,13 @@ class EntityActionNet(nn.Module):
         self.type_emb = nn.Embedding(7, self.d_model)
         # 55 个固定实体槽位的位置嵌入
         self.pos_emb = nn.Parameter(torch.zeros(1, 55, self.d_model))
+
+        if self.use_discrete_hand_emb:
+            # V5 离散手牌费用(0..24)、魔力增幅(0..31)、当回合可用性(0/1)与当前可用 PP(0..15) 嵌入
+            self.hand_cost_emb = nn.Embedding(25, self.d_model)
+            self.hand_sb_emb = nn.Embedding(32, self.d_model)
+            self.hand_playable_emb = nn.Embedding(2, self.d_model)
+            self.mana_emb = nn.Embedding(16, self.d_model)
 
         self.cls_token = nn.Parameter(torch.zeros(1, 1, self.d_model))
         # Globals 字节：[0..32] + [288..304] + [816..832] + [978..984] = 70 bytes
@@ -120,6 +129,11 @@ class EntityActionNet(nn.Module):
 
         nn.init.normal_(self.pos_emb, std=0.02)
         nn.init.normal_(self.cls_token, std=0.02)
+        if self.use_discrete_hand_emb:
+            nn.init.normal_(self.hand_cost_emb.weight, std=0.02)
+            nn.init.normal_(self.hand_sb_emb.weight, std=0.02)
+            nn.init.normal_(self.hand_playable_emb.weight, std=0.02)
+            nn.init.normal_(self.mana_emb.weight, std=0.02)
 
     def config_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +142,7 @@ class EntityActionNet(nn.Module):
             "n_layers": self.n_layers,
             "nhead": self.nhead,
             "action_dim": self.action_dim,
+            "use_discrete_hand_emb": self.use_discrete_hand_emb,
         }
 
     def _masked_card_pool(self, card_ids: torch.Tensor) -> torch.Tensor:
@@ -153,6 +168,9 @@ class EntityActionNet(nn.Module):
             + self.card_emb(choice_src_id).unsqueeze(1)
             + self.type_emb.weight[0].view(1, 1, -1)
         )
+        if self.use_discrete_hand_emb:
+            me_mana = obs_v3[:, 6].to(torch.long)
+            cls_tok = cls_tok + self.mana_emb(torch.clamp(me_mana, min=0, max=15)).unsqueeze(1)
 
         # 2. 9xHand: [32, 104) -> (B, 9, 8)
         hand_raw = obs_v3[:, 32:104].view(bsz, 9, 8)
@@ -162,6 +180,20 @@ class EntityActionNet(nn.Module):
             + self.hand_proj(hand_raw[..., 2:8].float() * (1.0 / 255.0))
             + self.type_emb.weight[1].view(1, 1, -1)
         )
+        if self.use_discrete_hand_emb:
+            hand_cost_raw = hand_raw[..., 2].to(torch.long)
+            hand_cost_idx = torch.clamp(hand_cost_raw, min=0, max=24)
+            hand_sb_idx = torch.clamp(hand_raw[..., 6].to(torch.long), min=0, max=31)
+            hand_non_empty = hand_ids > 0
+            hand_playable_idx = (
+                hand_non_empty & (hand_cost_raw <= me_mana.unsqueeze(1))
+            ).to(torch.long)
+            hand_disc = (
+                self.hand_cost_emb(hand_cost_idx)
+                + self.hand_sb_emb(hand_sb_idx)
+                + self.hand_playable_emb(hand_playable_idx)
+            )
+            hand_tok = hand_tok + hand_disc * hand_non_empty.to(hand_disc.dtype).unsqueeze(-1)
 
         # 3. 10xBoard: [104, 224) -> (B, 10, 12)
         board_raw = obs_v3[:, 104:224].view(bsz, 10, 12)
@@ -284,6 +316,7 @@ class EntityActionNet(nn.Module):
             n_layers=int(cfg.get("n_layers", 3)),
             nhead=cfg.get("nhead"),
             action_dim=int(cfg.get("action_dim", ACTION_DIM)),
+            use_discrete_hand_emb=bool(cfg.get("use_discrete_hand_emb", False)),
         )
         state = payload.get("model_state", payload)
         net.load_state_dict(state)

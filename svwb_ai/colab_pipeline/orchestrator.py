@@ -140,6 +140,7 @@ def build_colab_job_config(
     gpu_preference: list[str] | None = None,
     custom_decks_file: Path | str | None = None,
     bundle_path: Path | str | None = None,
+    use_discrete_hand_emb: bool = False,
 ) -> dict[str, Any]:
     """生成可供 Colab 执行的一键训练任务配置字典。"""
     decks = [str(d).strip() for d in deck_ids if str(d).strip()]
@@ -151,11 +152,14 @@ def build_colab_job_config(
 
     gpus = list(gpu_preference) if gpu_preference else ["H100", "A100", "L4"]
     decks_arg = ",".join(decks)
+    use_disc = bool(use_discrete_hand_emb)
     remote_cmd = (
         f"python -m svwb_ai.colab_pipeline.remote_worker "
         f"--decks {decks_arg} --preset {preset_norm} --cargo-profile release "
         f"--out-tar /content/svwb_out.tar.gz"
     )
+    if use_disc:
+        remote_cmd += " --discrete-hand-emb"
     return {
         "version": 1,
         "deck_ids": decks,
@@ -164,6 +168,7 @@ def build_colab_job_config(
         "bundle_path": str(bundle_path) if bundle_path is not None else "colab_bundle.tar.gz",
         "custom_decks_file": str(custom_decks_file) if custom_decks_file is not None else "data/decks/custom_decks.json",
         "output_archive": "/content/svwb_out.tar.gz",
+        "use_discrete_hand_emb": use_disc,
         "remote_command": remote_cmd,
     }
 

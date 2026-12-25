@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "bundle_count": 982,
+  "bundle_count": 987,
   "variant_count": 2973,
   "class_fallbacks": {
     "0": 10201110,
@@ -900,6 +900,11 @@
     "11073310": "最凶恶的收容",
     "11074110": "人灭三恶·兰佩吉",
     "11074120": "次元异客",
+    "11102310": "丘比特的一击",
+    "11131310": "幻影强袭",
+    "11132120": "寒空的魔法猫头鹰",
+    "11132310": "海上漫步",
+    "11134120": "极夜的轨迹·桃乐丝",
     "90001110": "哥布林",
     "90001210": "神域的物证",
     "90004110": "沉默的魔将",
@@ -21192,6 +21197,96 @@
         "融合",
         "谢幕曲",
         "超进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11102310": {
+      "card_id": 11102310,
+      "name": "丘比特的一击",
+      "cost": 1,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11131310": {
+      "card_id": 11131310,
+      "name": "幻影强袭",
+      "cost": 7,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11132120": {
+      "card_id": 11132120,
+      "name": "寒空的魔法猫头鹰",
+      "cost": 2,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11132310": {
+      "card_id": 11132310,
+      "name": "海上漫步",
+      "cost": 3,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11134120": {
+      "card_id": 11134120,
+      "name": "极夜的轨迹·桃乐丝",
+      "cost": 12,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 6,
+      "life": 6,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "魔力增幅时"
       ],
       "support_level": "unsupported"
     },

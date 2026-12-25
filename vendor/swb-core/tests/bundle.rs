@@ -27,8 +27,8 @@ fn bundle() -> &'static swb_core::bundle::Bundle {
 #[test]
 fn load_bundle_and_catalog() {
     let b = bundle();
-    assert_eq!(b.cards.len(), 982);
-    assert_eq!(b.rules.len(), 1277);
+    assert_eq!(b.cards.len(), 987);
+    assert_eq!(b.rules.len(), 1283);
     let catalog = json("catalog.json");
     let collectible: HashSet<i64> = ids(&catalog["collectible"]).into_iter().collect();
     let in_bundle: HashSet<i64> = b.cards.iter().filter(|c| c.is_collectible).map(|c| c.card_id).collect();

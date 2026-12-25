@@ -1,0 +1,43 @@
+{
+  "deck_id": "u_rune_atao_spellboost_s11",
+  "passed": true,
+  "legality_errors": 0,
+  "legality_games": 1000,
+  "lethal_pass_rate": 1.0,
+  "lethal_solved": 100,
+  "lethal_total": 100,
+  "tactical_top1": 0.6416666666666667,
+  "tactical_q_regret": 0.04633100954427694,
+  "tactical_total": 120,
+  "candidate_winrate": 0.28,
+  "baseline_winrate": 0.26,
+  "winrate_delta": 0.020000000000000018,
+  "crn_games": 50,
+  "latency_ms_p95": 5.638664100251844,
+  "details": {
+    "raw_policy_lethal_rate": 0.46,
+    "eval_opponent": "heuristic_teacher",
+    "selected_stage": "stage_b",
+    "stage_b_vs_stage_a_winrate": 0.24,
+    "stage_b_vs_stage_a_delta": 0.0,
+    "crn_net_alpha": 0.35,
+    "crn_net_prior_k": 0,
+    "training_spec": {
+      "distill_games": 900,
+      "sparring_games": 512,
+      "distill_epochs": 20,
+      "ppo_updates": 160,
+      "num_envs": 256,
+      "rollout_steps": 64,
+      "d_model": 256,
+      "n_layers": 4,
+      "nhead": 8,
+      "use_discrete_hand_emb": true,
+      "extra_train_decks": [
+        "u_rune_pure_spellboost_s11",
+        "u_rune_water_dragon_sb_s11"
+      ],
+      "gpu": "Tesla T4"
+    }
+  }
+}
