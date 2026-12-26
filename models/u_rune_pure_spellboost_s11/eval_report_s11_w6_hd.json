@@ -1,0 +1,51 @@
+{
+  "deck_id": "u_rune_pure_spellboost_s11",
+  "passed": false,
+  "legality_errors": 0,
+  "legality_games": 1000,
+  "lethal_pass_rate": 1.0,
+  "lethal_solved": 100,
+  "lethal_total": 100,
+  "tactical_top1": 0.45,
+  "tactical_q_regret": 0.0608544560323935,
+  "tactical_total": 120,
+  "candidate_winrate": 0.22,
+  "baseline_winrate": 0.28,
+  "winrate_delta": -0.060000000000000026,
+  "crn_games": 50,
+  "latency_ms_p95": 4.978271700201731,
+  "details": {
+    "raw_policy_lethal_rate": 0.59,
+    "eval_opponent": "heuristic_teacher",
+    "opponent_pool": "unlimited",
+    "selected_stage": "stage_b",
+    "stage_b_vs_stage_a_winrate": 0.44,
+    "stage_b_vs_stage_a_delta": 0.2,
+    "crn_net_alpha": 0.35,
+    "crn_net_prior_k": 0,
+    "training_spec": {
+      "distill_games": 1000,
+      "sparring_games": 512,
+      "distill_epochs": 20,
+      "ppo_updates": 80,
+      "num_envs": 1024,
+      "rollout_steps": 64,
+      "d_model": 256,
+      "n_layers": 4,
+      "nhead": 8,
+      "use_discrete_hand_emb": true,
+      "extra_train_decks": [
+        "u_rune_atao_spellboost_s11",
+        "u_rune_water_dragon_sb_s11"
+      ],
+      "arena_replay_npz": null,
+      "arena_bc_weight": 0.35,
+      "arena_min_rating": 1550,
+      "cosine_lr": true,
+      "select_best": true,
+      "opponent_pool": "unlimited",
+      "sparring_ckpt": "models/sparring_net/model.pt",
+      "gpu": "Tesla T4"
+    }
+  }
+}
