@@ -97,6 +97,9 @@ pub struct LiveHand {
     /// Fusion already used with this card this turn.
     #[serde(default)]
     pub fusion_used: bool,
+    /// Runtime keywords granted to this follower while in hand (beyond printed ones).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kw: Vec<String>,
 }
 
 fn twenty() -> i64 {
@@ -321,6 +324,12 @@ fn apply_side(env: &mut Env, pi: i64, s: &LiveSide, viewer: bool, turn: i64) -> 
             h.spellboost_count = info.spellboost;
             h.union_burst_gauge_bonus = info.ub_bonus;
             h.fusion_used_turn = info.fusion_used.then_some(turn);
+            if !info.kw.is_empty() && h.definition.is_follower {
+                for k in &info.kw {
+                    let rt = Rt::from_name_normalized(k).ok_or_else(|| format!("unknown hand keyword {k}"))?;
+                    h.add_keyword(rt, "permanent", None);
+                }
+            }
             if let Some(cost) = info.cost {
                 let delta = cost - h.current_cost();
                 if delta != 0 {
@@ -611,7 +620,17 @@ pub fn view(env: &Env, viewer: i64, seed: u64) -> LiveSpec {
                 .map(|(_, c)| c.definition.card_id)
                 .collect(),
             hand_info: if me {
-                p.hand.iter().map(|c| LiveHand { cost: Some(c.current_cost()), spellboost: c.spellboost_count, ub_bonus: c.evolutions_while_in_hand + c.union_burst_gauge_bonus, fusion_used: c.fusion_used_turn == Some(env.core.state.turn) }).collect()
+                p.hand.iter().map(|c| {
+                    let initial_rt = c.definition.orig_rt & !c.printed_keyword_overrides;
+                    let granted = rt_names_sorted(c.effective_rt() & !initial_rt).into_iter().map(String::from).collect();
+                    LiveHand {
+                        cost: Some(c.current_cost()),
+                        spellboost: c.spellboost_count,
+                        ub_bonus: c.evolutions_while_in_hand + c.union_burst_gauge_bonus,
+                        fusion_used: c.fusion_used_turn == Some(env.core.state.turn),
+                        kw: granted,
+                    }
+                }).collect()
             } else {
                 vec![]
             },

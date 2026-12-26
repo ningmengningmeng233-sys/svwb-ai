@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "bundle_count": 987,
+  "bundle_count": 990,
   "variant_count": 2973,
   "class_fallbacks": {
     "0": 10201110,
@@ -901,10 +901,13 @@
     "11074110": "人灭三恶·兰佩吉",
     "11074120": "次元异客",
     "11102310": "丘比特的一击",
+    "11114120": "美丽女王·皮雅希",
     "11131310": "幻影强袭",
     "11132120": "寒空的魔法猫头鹰",
     "11132310": "海上漫步",
     "11134120": "极夜的轨迹·桃乐丝",
+    "11154120": "圣夜狱焰·凯尔贝洛斯",
+    "11174110": "凛冬之心·奥契丝&枷薇",
     "90001110": "哥布林",
     "90001210": "神域的物证",
     "90004110": "沉默的魔将",
@@ -21216,6 +21219,24 @@
       "keywords": [],
       "support_level": "unsupported"
     },
+    "11114120": {
+      "card_id": 11114120,
+      "name": "美丽女王·皮雅希",
+      "cost": 5,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲"
+      ],
+      "support_level": "unsupported"
+    },
     "11131310": {
       "card_id": 11131310,
       "name": "幻影强袭",
@@ -21287,6 +21308,45 @@
       "keywords": [
         "入场曲",
         "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11154120": {
+      "card_id": 11154120,
+      "name": "圣夜狱焰·凯尔贝洛斯",
+      "cost": 2,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11174110": {
+      "card_id": 11174110,
+      "name": "凛冬之心·奥契丝&枷薇",
+      "cost": 9,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 5,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "纹章",
+        "超进化时"
       ],
       "support_level": "unsupported"
     },

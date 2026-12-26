@@ -55,6 +55,7 @@ class DistillConfig:
     arena_filter_class: int | None = None
     cosine_lr: bool = True
     select_best_val: bool = True
+    opponent_pool: str = "all"
 
 
 def _resolve_deck_spec(deck_id: str, registry: DeckRegistry) -> DeckSpec:
@@ -410,6 +411,7 @@ def _train_distill_model(
         "best_epoch": best_epoch,
         "cosine_lr": bool(cfg.cosine_lr),
         "select_best_val": bool(use_val_split),
+        "opponent_pool": str(cfg.opponent_pool),
     }
     if best_state is not None:
         extra_meta["best_val_loss"] = float(best_val_loss)
@@ -422,7 +424,7 @@ def run_stage_a_distillation(deck_id: str, cfg: DistillConfig) -> tuple[Path, Pa
     ensure_bundle_loaded()
     registry = DeckRegistry.default()
     target_spec = _resolve_deck_spec(deck_id, registry)
-    metas = registry.meta_archetypes()
+    opponents = registry.filter_opponents(cfg.opponent_pool)
 
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -456,7 +458,7 @@ def run_stage_a_distillation(deck_id: str, cfg: DistillConfig) -> tuple[Path, Pa
     ]
     spec_games = _build_specialist_specs(
         target_spec,
-        metas,
+        opponents,
         cfg.games,
         cfg.seed,
         extra_targets=extra_specs,
@@ -482,14 +484,15 @@ def run_stage_a_distillation(deck_id: str, cfg: DistillConfig) -> tuple[Path, Pa
             filter_class=None,
         )
 
-    n_spar_games = int(cfg.sparring_games) if cfg.sparring_games is not None else max(len(metas), int(cfg.games))
-    spar_specs = _build_sparring_specs(metas, n_spar_games, cfg.seed)
+    n_spar_games = int(cfg.sparring_games) if cfg.sparring_games is not None else max(len(opponents), int(cfg.games))
+    spar_specs = _build_sparring_specs(opponents, n_spar_games, cfg.seed)
     spar_batch = teacher.generate_v3(spar_specs, [], threads=int(cfg.threads), seed=int(cfg.seed) + 1)
+    spar_tag = "sparring_net:25plus_meta" if cfg.opponent_pool == "all" else f"sparring_net:{cfg.opponent_pool}"
     _train_distill_model(
         spar_batch,
         cfg,
         sparring_path,
-        tag="sparring_net:25plus_meta",
+        tag=spar_tag,
         arena_batch=spar_arena,
     )
     return stage_a_path, sparring_path

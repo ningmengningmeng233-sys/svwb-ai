@@ -16,6 +16,7 @@ from typing import Any
 import torch
 
 from svwb_ai.decks import DeckRegistry, DeckSpec
+from svwb_ai.decks.registry import VALID_OPPONENT_POOLS
 from svwb_ai.rl.distill import DistillConfig, run_stage_a_distillation
 from svwb_ai.rl.gates import GateConfig, GateReport, evaluate_five_gates
 from svwb_ai.rl.ppo_league import PPOConfig, run_stage_b_ppo_league
@@ -143,16 +144,46 @@ def _register_custom_decks_into_registry(custom_decks_path: Path | None) -> None
         registry._aces[spec.id] = spec  # noqa: SLF001
 
 
+def _sparring_arcname(
+    sparring_pt: Path,
+    models_dir: Path,
+    repo_root: Path | None = None,
+) -> str:
+    """计算陪练网权重在回传压缩包中的相对归档路径（保留 models/sparring_net* 隔离目录）。"""
+    resolved_sparring = sparring_pt.resolve()
+    bases: list[Path] = []
+    if repo_root is not None:
+        bases.append(Path(repo_root).resolve())
+    bases.append(models_dir.resolve().parent)
+    for base in bases:
+        try:
+            rel = resolved_sparring.relative_to(base).as_posix()
+            if rel and not rel.startswith(".."):
+                return rel
+        except ValueError:
+            continue
+    try:
+        rel_models = resolved_sparring.relative_to(models_dir.resolve()).as_posix()
+        return f"models/{rel_models}"
+    except ValueError:
+        return f"models/{sparring_pt.parent.name}/{sparring_pt.name}"
+
+
 def _package_outputs(
     models_dir: Path,
     deck_ids: list[str],
     out_tar: Path,
+    sparring_pt: Path | None = None,
+    repo_root: Path | None = None,
 ) -> Path:
     out_tar.parent.mkdir(parents=True, exist_ok=True)
+    actual_sparring = (
+        Path(sparring_pt) if sparring_pt is not None else (models_dir / "sparring_net" / "model.pt")
+    )
     with tarfile.open(out_tar, "w:gz", compresslevel=6) as tf:
-        sparring_pt = models_dir / "sparring_net" / "model.pt"
-        if sparring_pt.is_file():
-            tf.add(sparring_pt, arcname="models/sparring_net/model.pt", recursive=False)
+        if actual_sparring.is_file():
+            arc = _sparring_arcname(actual_sparring, models_dir, repo_root=repo_root)
+            tf.add(actual_sparring, arcname=arc, recursive=False)
 
         for deck_id in deck_ids:
             deck_dir = models_dir / deck_id
@@ -191,11 +222,18 @@ def run_remote_training(
     arena_min_rating: int = 1550,
     cosine_lr: bool = True,
     select_best: bool = True,
+    opponent_pool: str = "all",
+    sparring_ckpt: Path | str | None = None,
 ) -> dict[str, GateReport]:
     """在 Colab GPU 上执行全套 Stage A -> Stage B -> Stage C 训练与产物打包。"""
     root = Path(repo_root) if repo_root is not None else _DEFAULT_REPO_ROOT
     if preset not in PRESETS:
         raise ValueError(f"不支持的预设：{preset}")
+    pool_norm = str(opponent_pool).strip().lower()
+    if pool_norm not in VALID_OPPONENT_POOLS:
+        raise ValueError(
+            f"不支持的对手池：{opponent_pool!r}（仅支持 {', '.join(VALID_OPPONENT_POOLS)}）"
+        )
     p = PRESETS[preset]
 
     if not skip_build:
@@ -206,9 +244,13 @@ def run_remote_training(
     _register_custom_decks_into_registry(root / "data" / "decks" / "custom_decks.json")
 
     models_dir = root / "models"
-    sparring_dir = models_dir / "sparring_net"
-    sparring_dir.mkdir(parents=True, exist_ok=True)
-    shared_sparring_pt = sparring_dir / "model.pt"
+    if sparring_ckpt is not None and str(sparring_ckpt).strip():
+        cand_sparring = Path(str(sparring_ckpt).strip())
+        shared_sparring_pt = cand_sparring if cand_sparring.is_absolute() else (root / cand_sparring)
+    else:
+        shared_sparring_pt = models_dir / "sparring_net" / "model.pt"
+    shared_sparring_pt.parent.mkdir(parents=True, exist_ok=True)
+    sparring_spec_str = _sparring_arcname(shared_sparring_pt, models_dir, repo_root=root)
 
     d_games = int(distill_games if distill_games is not None else p["distill_games"])
     s_games = int(sparring_games if sparring_games is not None else p["sparring_games"])
@@ -230,7 +272,8 @@ def run_remote_training(
         print(
             f"[remote_worker] >>> Start {deck_id}: d_games={d_games}, s_games={s_games}, "
             f"ppo_updates={b_updates}, num_envs={b_envs}, net={d_model}x{n_layers}h{nhead}, "
-            f"discrete_hand_emb={use_discrete_hand_emb}, extra_decks={list(extra_train_decks or [])}, "
+            f"discrete_hand_emb={use_discrete_hand_emb}, pool={pool_norm}, "
+            f"sparring_ckpt={sparring_spec_str}, extra_decks={list(extra_train_decks or [])}, "
             f"device={hw['device_name']}",
             flush=True,
         )
@@ -256,6 +299,7 @@ def run_remote_training(
             arena_min_rating=int(arena_min_rating),
             cosine_lr=bool(cosine_lr),
             select_best_val=bool(select_best),
+            opponent_pool=pool_norm,
         )
         stage_a_pt, returned_sparring = run_stage_a_distillation(deck_id, distill_cfg)
         if not shared_sparring_pt.is_file() and returned_sparring.is_file():
@@ -273,6 +317,7 @@ def run_remote_training(
             extra_train_decks=tuple(extra_train_decks or ()),
             cosine_lr=bool(cosine_lr),
             select_best_ckpt=bool(select_best),
+            opponent_pool=pool_norm,
         )
         best_pt = run_stage_b_ppo_league(
             deck_id=deck_id,
@@ -301,6 +346,7 @@ def run_remote_training(
             crn_net_alpha=0.35,
             crn_net_prior_k=0,
             threads=min(12, n_threads),
+            opponent_pool=pool_norm,
         )
         report = evaluate_five_gates(
             deck_id=deck_id,
@@ -318,6 +364,7 @@ def run_remote_training(
             require_tactical_gate=False,
             require_winrate_gain=False,
             threads=min(12, n_threads),
+            opponent_pool=pool_norm,
         )
         ab_report = evaluate_five_gates(
             deck_id=deck_id,
@@ -373,6 +420,8 @@ def run_remote_training(
             "arena_min_rating": int(arena_min_rating),
             "cosine_lr": bool(cosine_lr),
             "select_best": bool(select_best),
+            "opponent_pool": pool_norm,
+            "sparring_ckpt": sparring_spec_str,
             "gpu": hw["device_name"],
         }
         (deck_dir / "eval_report.json").write_text(
@@ -389,7 +438,13 @@ def run_remote_training(
         )
         reports[deck_id] = report
 
-    _package_outputs(models_dir, decks, Path(out_tar))
+    _package_outputs(
+        models_dir,
+        decks,
+        Path(out_tar),
+        sparring_pt=shared_sparring_pt,
+        repo_root=root,
+    )
     return reports
 
 
@@ -435,6 +490,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--arena-min-rating", type=int, default=1550)
     parser.add_argument("--no-cosine-lr", action="store_true", help="关闭 Stage A/B 余弦退火学习率")
     parser.add_argument("--no-select-best", action="store_true", help="关闭 Stage A/B 最佳检查点择优")
+    parser.add_argument(
+        "--opponent-pool",
+        choices=VALID_OPPONENT_POOLS,
+        default="all",
+        help="赛制隔离对手池（all / rotation_s11 / unlimited）",
+    )
+    parser.add_argument(
+        "--sparring-ckpt",
+        default=None,
+        help="显式指定陪练网检查点路径（例如 models/sparring_net_rotation_s11/model.pt）",
+    )
     parser.add_argument("--repo-root", default=str(_DEFAULT_REPO_ROOT))
     parser.add_argument("--out-tar", default="/content/svwb_out.tar.gz")
     parser.add_argument("--skip-build", action="store_true")
@@ -475,6 +541,8 @@ def main(argv: list[str] | None = None) -> int:
         arena_min_rating=int(args.arena_min_rating),
         cosine_lr=not bool(args.no_cosine_lr),
         select_best=not bool(args.no_select_best),
+        opponent_pool=args.opponent_pool,
+        sparring_ckpt=args.sparring_ckpt,
     )
     summary = {k: {"passed": v.passed, "winrate_delta": v.winrate_delta} for k, v in reports.items()}
     print(json.dumps(summary, ensure_ascii=False))

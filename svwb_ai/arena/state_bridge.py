@@ -95,6 +95,15 @@ _MULLIGAN_COUNT_RE = re.compile(r"(\d+)\s*枚交換")
 _MODE_INDEX_RE = re.compile(r"モード\s*(\d+)")
 _TARGET_QUOTE_RE = re.compile(r"対象[：:]\s*(?P<side>敵|自陣|自分|相手)?(?:の)?『(?P<target>[^』]+)』")
 
+_BUILTIN_JP_CARD_ALIASES: dict[str, int] = {
+    "ウィンターハート・オーキス＆ツヴァイ": 11174110,
+    "ウィンターハート・オーキス&ツヴァイ": 11174110,
+    "紋章：ウィンターハート・オーキス＆ツヴァイ": 11174110,
+    "纹章：凛冬之心·奥契丝&枷薇": 11174110,
+    "キレイの女王・ピアシィ": 11114120,
+    "聖夜の獄炎・ケルベロス": 11154120,
+}
+
 
 class UnsupportedArenaStateError(ValueError):
     """当观战帧或局面包含当前 bundle.json 未收录卡牌且开启 strict_cards 时抛出。"""
@@ -153,6 +162,10 @@ def _get_bundle_meta(bundle_path_str: str) -> _BundleMeta:
             clue_cards.add(cid)
         if "魔力增幅" in kws:
             sb_cost_cards.add(cid)
+
+    for jp_alias, target_cid in _BUILTIN_JP_CARD_ALIASES.items():
+        if target_cid in cards_by_id:
+            cn_name_to_id.setdefault(jp_alias, target_cid)
 
     norm = CardNormalizer({"cards": {str(k): v for k, v in cards_by_id.items()}})
     return _BundleMeta(
@@ -309,9 +322,31 @@ def _parse_arena_keywords(raw_kw: Any) -> tuple[list[str], bool, bool]:
                 cant_attack = True
             elif tok in _ARENA_KW_STR_MAP:
                 kws.add(_ARENA_KW_STR_MAP[tok])
+    elif isinstance(raw_kw, (list, tuple, set)):
+        for item in raw_kw:
+            sub_kws, sub_ig, sub_ca = _parse_arena_keywords(item)
+            kws.update(sub_kws)
+            ignores_ward = ignores_ward or sub_ig
+            cant_attack = cant_attack or sub_ca
 
     ordered = sorted(k for k in kws if k in VALID_RT_KEYWORDS)
     return ordered, ignores_ward, cant_attack
+
+
+def _extract_hand_granted_keywords(hc: dict[str, Any], cdef: dict[str, Any]) -> list[str]:
+    """从手牌 DTO (`keywords` / `kwMod` / `grantedKeywords`) 提取新增赋予的运行时关键词。"""
+    if cdef.get("card_type") != "随从":
+        return []
+    parsed: set[str] = set()
+    for key in ("keywords", "kwMod", "grantedKeywords"):
+        raw_val = hc.get(key)
+        if raw_val is not None and raw_val != "" and raw_val != 0:
+            kws, _, _ = _parse_arena_keywords(raw_val)
+            parsed.update(kws)
+    if not parsed:
+        return []
+    printed = {str(k) for k in (cdef.get("keywords") or []) if str(k) in VALID_RT_KEYWORDS}
+    return sorted(k for k in parsed if k not in printed)
 
 
 def _map_board_entry(
@@ -424,8 +459,23 @@ def _map_crests(
             emblems.append({"id": cand_id, "countdown": countdown})
             continue
 
-        # 2. 通过日文/中文源卡名反查 source_card_id
-        src_cid = lookup.get(raw_name) or lookup.get(cand_id) or meta.cn_name_to_id.get(raw_name)
+        # 2. 通过日文/中文源卡名或显式 sourceCardId 反查 source_card_id
+        stripped_name = raw_name
+        for pfx in ("紋章：", "纹章：", "紋章:", "纹章:"):
+            if stripped_name.startswith(pfx):
+                stripped_name = stripped_name[len(pfx) :].strip()
+                break
+        src_cid = (
+            lookup.get(raw_name)
+            or lookup.get(cand_id)
+            or lookup.get(stripped_name)
+            or meta.cn_name_to_id.get(raw_name)
+            or meta.cn_name_to_id.get(stripped_name)
+        )
+        if src_cid is None:
+            raw_scid = cr.get("sourceCardId") if cr.get("sourceCardId") is not None else cr.get("cardId")
+            if raw_scid is not None:
+                src_cid = _as_int(raw_scid, 0) or None
         if src_cid is not None:
             if src_cid in meta.faith_source_cards:
                 faiths.append({"id": int(src_cid), "value": faith_val})
@@ -541,6 +591,9 @@ def spectate_frame_to_live_spec(
                 }
                 if hc.get("cost") is not None:
                     info["cost"] = max(0, _as_int(hc.get("cost"), 0))
+                granted_kw = _extract_hand_granted_keywords(hc, meta.cards_by_id[cid])
+                if granted_kw:
+                    info["kw"] = granted_kw
                 hand_info.append(info)
             if is_mulligan and is_viewer and len(hand_ids) > 4:
                 hand_ids = hand_ids[:4]
@@ -772,6 +825,9 @@ def game_state_to_live_spec(
                 base_cost = _as_int(meta.cards_by_id[cid].get("cost"), 0)
                 sb_disc = boosts if cid in meta.spellboost_cost_cards else 0
                 info["cost"] = max(0, base_cost - sb_disc + cost_mod)
+        granted_kw = _extract_hand_granted_keywords(hc, meta.cards_by_id[cid])
+        if granted_kw:
+            info["kw"] = granted_kw
         me_hand_ids.append(cid)
         me_hand_info.append(info)
 

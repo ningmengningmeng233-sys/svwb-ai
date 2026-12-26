@@ -80,6 +80,7 @@ fn key(env: &Env, viewer: Option<i64>) -> u64 {
             }
             c.definition.card_id.hash(&mut h);
             c.current_cost().hash(&mut h);
+            c.effective_rt().hash(&mut h);
         }
         p.board.len().hash(&mut h);
         for b in &p.board {

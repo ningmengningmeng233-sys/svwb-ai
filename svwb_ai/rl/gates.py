@@ -45,6 +45,7 @@ class GateConfig:
     seed: int = 2026
     lethal_path: Path = DEFAULT_LETHAL_BENCHMARK_PATH
     tactical_path: Path = DEFAULT_TACTICAL_BENCHMARK_PATH
+    opponent_pool: str = "all"
 
 
 @dataclass
@@ -392,7 +393,7 @@ def evaluate_five_gates(
     ensure_bundle_loaded()
     registry = DeckRegistry.default()
     target_spec = _resolve_deck(deck_id, registry)
-    metas = registry.meta_archetypes()
+    metas = registry.filter_opponents(cfg.opponent_pool)
 
     cand_eng = LocalInferenceEngine.load(candidate_ckpt)
     base_eng = LocalInferenceEngine.load(baseline_ckpt) if baseline_ckpt is not None else None
@@ -477,5 +478,6 @@ def evaluate_five_gates(
         details={
             "raw_policy_lethal_rate": float(raw_lethal_rate),
             "eval_opponent": eval_opp,
+            "opponent_pool": str(cfg.opponent_pool),
         },
     )

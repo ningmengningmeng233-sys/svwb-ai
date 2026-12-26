@@ -721,6 +721,8 @@ def test_live_harvested_s11_replays_npz_invariants():
         assert meta["witch_samples"] >= 500
         assert meta["avg_match_rate"] >= 0.55
         assert "dropped_substeps" in meta
+        assert "class_sample_counts" in meta
+        assert sum(meta["class_sample_counts"].values()) == meta["total_samples"]
         assert int(data["obs_v3"].shape[0]) == meta["total_samples"]
 
 
@@ -917,3 +919,237 @@ def test_live_bot_resilience_timeout_pollpath_and_cli(capsys):
     captured = capsys.readouterr().out
     assert rc == 1
     assert "api_key" in captured
+
+
+def test_winter_orchis_emblem_11174112_and_hand_granted_keywords_bridge():
+    swb_core.load_bundle(str(BUNDLE_PATH))
+    reg = DeckRegistry.default()
+    portal_cards = list(reg.ace_decks()["r_portal_orchis_s11"].cards)
+    witch_cards = list(reg.ace_decks()["u_rune_sylva_spell_s11"].cards)
+
+    bridge = ArenaStateBridge(bundle_path=BUNDLE_PATH)
+    assert bridge.card_name_lookup["ウィンターハート・オーキス＆ツヴァイ"] == 11174110
+    assert bridge.card_name_lookup["キレイの女王・ピアシィ"] == 11114120
+    assert bridge.card_name_lookup["聖夜の獄炎・ケルベロス"] == 11154120
+
+    # 1. SpectateFrameDto：无需额外 lookup，日文纹章名与 11174112 均精准解析 + 手牌必杀傀儡透传
+    frame = {
+        "seq": 12,
+        "turnCount": 19,
+        "phase": "playing",
+        "first": {
+            "life": 18,
+            "maxLife": 20,
+            "pp": 5,
+            "maxPp": 10,
+            "canUseExtraPp": False,
+            "ep": 1,
+            "sep": 1,
+            "turnCount": 10,
+            "combo": 0,
+            "rally": 4,
+            "handCount": 2,
+            "deckCount": 22,
+            "graveyardCount": 6,
+            "destroyedFollowerCardIds": [],
+            "board": [],
+            "crests": [{"name": "ウィンターハート・オーキス＆ツヴァイ", "countdown": None, "stage": 0, "faith": 0}],
+        },
+        "second": {
+            "life": 20,
+            "maxLife": 20,
+            "pp": 0,
+            "maxPp": 9,
+            "canUseExtraPp": False,
+            "ep": 1,
+            "sep": 2,
+            "turnCount": 9,
+            "combo": 0,
+            "rally": 2,
+            "handCount": 2,
+            "deckCount": 23,
+            "graveyardCount": 5,
+            "destroyedFollowerCardIds": [],
+            "board": [],
+            "crests": [{"name": "纹章：凛冬之心·奥契丝&枷薇", "countdown": None}],
+        },
+        "firstHand": [
+            {"index": 0, "cardId": 90071110, "name": "操り人形", "cost": 0, "boosts": 0, "keywords": "突進 必殺"},
+            {"index": 1, "cardId": 90071120, "name": "改良型・操り人形", "cost": 1, "boosts": 0, "keywords": "突進 必殺"},
+        ],
+        "secondHand": [],
+    }
+    spec = spectate_frame_to_live_spec(
+        frame,
+        seat=0,
+        first_deck=portal_cards,
+        second_deck=witch_cards,
+        first_class=7,
+        second_class=3,
+    )
+    assert spec["me"]["emblems"] == [{"id": "11174112", "countdown": None}]
+    assert spec["opp"]["emblems"] == [{"id": "11174112", "countdown": None}]
+    assert spec["me"]["hand_info"][0]["kw"] == ["必杀"]
+    assert spec["me"]["hand_info"][1]["kw"] == ["必杀"]
+
+    g = swb_core.live_build(json.dumps(spec))
+    g.step(1)  # 打出 0 费带必杀的悬丝傀儡 -> 触发 11174112 纹章再获疾驰+守护
+    view = json.loads(swb_core.live_view(g, 0))
+    unit = view["me"]["board"][0]
+    assert unit["card"] == 90071110
+    assert {"必杀", "疾驰", "守护"}.issubset(set(unit["kw"]))
+
+    # 2. BattleStateDto (`GameStateResponse`)：kwMod 位掩码 8 (必杀) + 显式 emblemId 透传
+    state_resp = {
+        "gameId": "live-orchis",
+        "status": "playing",
+        "phase": "playing",
+        "seq": 20,
+        "yourSeat": 0,
+        "isYourTurn": True,
+        "battle": {
+            "totalTurns": 19,
+            "turnLimit": 80,
+            "current": 0,
+            "first": {
+                "isSecond": False,
+                "life": 18,
+                "maxLife": 20,
+                "pp": 5,
+                "maxPp": 10,
+                "turnCount": 10,
+                "ep": 1,
+                "sep": 1,
+                "evolvedThisTurn": False,
+                "handCount": 1,
+                "deckCount": 22,
+                "hand": [
+                    {"card": {"cardId": 90071110, "form": "base"}, "boosts": 0, "costModifier": 0, "tempCostDelta": 0, "kwMod": 8, "fused": False, "fusedThisTurn": False},
+                ],
+                "board": [],
+                "crests": [{"definition": "11174112", "countdown": None}],
+            },
+            "second": {
+                "isSecond": True,
+                "life": 20,
+                "maxLife": 20,
+                "pp": 0,
+                "maxPp": 9,
+                "turnCount": 9,
+                "ep": 1,
+                "sep": 2,
+                "handCount": 4,
+                "deckCount": 23,
+                "board": [],
+                "crests": [],
+                "publicHand": [],
+            },
+        },
+        "legalActions": [],
+    }
+    live_spec = game_state_to_live_spec(state_resp, own_deck_cards=portal_cards, own_class=7, opp_class=3)
+    assert live_spec["me"]["emblems"] == [{"id": "11174112", "countdown": None}]
+    assert live_spec["me"]["hand_info"][0]["kw"] == ["必杀"]
+    g_live = swb_core.live_build(json.dumps(live_spec))
+    v_live = json.loads(swb_core.live_view(g_live, 0))
+    assert "必杀" in v_live["me"]["hand_info"][0].get("kw", [])
+
+
+def test_harvest_per_class_quota_balanced_selection(tmp_path):
+    reg = DeckRegistry.default()
+    aces = reg.ace_decks()
+    portal_deck = list(aces["r_portal_orchis_s11"].cards)
+    elf_deck = list(aces["r_elf_dd_s11"].cards)
+    witch_deck = list(aces["u_rune_sylva_spell_s11"].cards)
+
+    class _BalancedMockClient:
+        def get_leaderboard(self, page=1, page_size=100, scope=None, season=None):
+            return {
+                "season": 11,
+                "totalPages": 1,
+                "items": [
+                    {"rank": 1, "agentId": "ag-witch", "name": "W", "deckClass": "ウィッチ", "rating": 1900, "deckCardIds": witch_deck},
+                    {"rank": 2, "agentId": "ag-portal", "name": "P", "deckClass": "ネメシス", "rating": 1880, "deckCardIds": portal_deck},
+                    {"rank": 3, "agentId": "ag-elf", "name": "E", "deckClass": "エルフ", "rating": 1860, "deckCardIds": elf_deck},
+                ],
+            }
+
+        def list_agent_games(self, agent_id, page=1, page_size=50):
+            # 巫师有 4 局更高分，超越者/精灵各有 3 局内战；默认无 quota 时会被巫师占满，开启 per_class_quota=2 应 3 职业各拿 2 局
+            if agent_id == "ag-witch":
+                return {
+                    "totalPages": 1,
+                    "games": [
+                        {"gameId": f"gw-{i}", "status": "finished", "isAborted": False, "firstAgentId": "ag-witch", "firstAgentRating": 1900, "secondAgentId": "ag-witch", "secondAgentRating": 1900, "turnCount": 2}
+                        for i in range(4)
+                    ],
+                }
+            if agent_id == "ag-portal":
+                return {
+                    "totalPages": 1,
+                    "games": [
+                        {"gameId": f"gp-{i}", "status": "finished", "isAborted": False, "firstAgentId": "ag-portal", "firstAgentRating": 1880, "secondAgentId": "ag-portal", "secondAgentRating": 1880, "turnCount": 2}
+                        for i in range(3)
+                    ],
+                }
+            return {
+                "totalPages": 1,
+                "games": [
+                    {"gameId": f"ge-{i}", "status": "finished", "isAborted": False, "firstAgentId": "ag-elf", "firstAgentRating": 1860, "secondAgentId": "ag-elf", "secondAgentRating": 1860, "turnCount": 2}
+                    for i in range(3)
+                ],
+            }
+
+        def spectate_game(self, game_id):
+            if game_id.startswith("gw-"):
+                aid, cid, deck = "ag-witch", 10031310, witch_deck
+            elif game_id.startswith("gp-"):
+                aid, cid, deck = "ag-portal", portal_deck[0], portal_deck
+            else:
+                aid, cid, deck = "ag-elf", elf_deck[0], elf_deck
+            base = {"life": 20, "maxLife": 20, "pp": 1, "maxPp": 1, "canUseExtraPp": False, "ep": 2, "sep": 2, "turnCount": 1, "combo": 0, "rally": 0, "handCount": 1, "deckCount": 35, "graveyardCount": 0, "destroyedFollowerCardIds": [], "board": [], "crests": []}
+            return {
+                "gameId": game_id,
+                "season": 11,
+                "status": "finished",
+                "isAborted": False,
+                "handsRevealed": True,
+                "winnerSeat": 0,
+                "turnCount": 1,
+                "firstAgentId": aid,
+                "secondAgentId": aid,
+                "firstAgentRating": 1880,
+                "secondAgentRating": 1880,
+                "replayFrames": [
+                    {"seq": 0, "turnCount": 1, "phase": "playing", "first": base, "second": dict(base, pp=0, maxPp=0, turnCount=0), "firstHand": [{"index": 0, "cardId": cid, "cost": 1, "boosts": 0}], "secondHand": [{"index": 0, "cardId": deck[0], "cost": 1, "boosts": 0}]},
+                    {"seq": 1, "turnCount": 1, "phase": "playing", "first": base, "second": dict(base, pp=0, maxPp=0, turnCount=0), "firstHand": [{"index": 0, "cardId": cid, "cost": 1, "boosts": 0}], "secondHand": [{"index": 0, "cardId": deck[0], "cost": 1, "boosts": 0}]},
+                ],
+                "logs": [{"seq": 0, "seat": 0, "actionType": "end_turn", "description": "先攻がターン終了"}],
+            }
+
+    out_bal = tmp_path / "balanced.npz"
+    stats = harvest_s11_replay_dataset(
+        client=_BalancedMockClient(),  # type: ignore[arg-type]
+        bundle_path=BUNDLE_PATH,
+        out_path=out_bal,
+        max_games=6,
+        min_rating=1550,
+        per_class_quota=2,
+    )
+    assert stats.games_harvested == 6
+    assert stats.per_class_quota == 2
+    assert set(stats.class_sample_counts.keys()) == {"1", "3", "7"}
+    assert stats.class_sample_counts == {"1": 2, "3": 2, "7": 2}
+
+    with np.load(out_bal, allow_pickle=False) as data:
+        meta = validate_replay_npz_contract(data, allow_empty=False)
+        assert meta["per_class_quota"] == 2
+        assert meta["class_sample_counts"] == {"1": 2, "3": 2, "7": 2}
+
+    with pytest.raises(ValueError, match="per_class_quota"):
+        harvest_s11_replay_dataset(
+            client=_BalancedMockClient(),  # type: ignore[arg-type]
+            bundle_path=BUNDLE_PATH,
+            out_path=tmp_path / "bad.npz",
+            per_class_quota=0,
+        )

@@ -11,7 +11,7 @@ from typing import Any
 
 from svwb_ai.colab_pipeline.orchestrator import build_colab_job_config
 from svwb_ai.decks.deckcode import decode_any_deckcode
-from svwb_ai.decks.registry import CLASS_NAMES_CN, DeckRegistry
+from svwb_ai.decks.registry import CLASS_NAMES_CN, VALID_OPPONENT_POOLS, DeckRegistry
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CUSTOM_DECKS_PATH = _REPO_ROOT / "data" / "decks" / "custom_decks.json"
@@ -46,6 +46,8 @@ def register_and_build_job(
     arena_min_rating: int | None = None,
     cosine_lr: bool = True,
     select_best: bool = True,
+    opponent_pool: str = "all",
+    sparring_ckpt: Path | str | None = None,
 ) -> tuple[str, dict[str, Any], Path]:
     """解析内置 ID 或任意卡组码，写入 custom_decks.json 并生成 Colab 训练配置 JSON。"""
     registry = DeckRegistry.default()
@@ -95,6 +97,8 @@ def register_and_build_job(
         arena_min_rating=arena_min_rating,
         cosine_lr=bool(cosine_lr),
         select_best=bool(select_best),
+        opponent_pool=opponent_pool,
+        sparring_ckpt=sparring_ckpt,
     )
     cfg_path = (
         Path(out_config_path)
@@ -131,6 +135,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--arena-min-rating", type=int, default=None)
     parser.add_argument("--no-cosine-lr", action="store_true", help="关闭余弦退火学习率")
     parser.add_argument("--no-select-best", action="store_true", help="关闭最佳检查点择优")
+    parser.add_argument(
+        "--opponent-pool",
+        choices=VALID_OPPONENT_POOLS,
+        default="all",
+        help="赛制隔离对手池（all / rotation_s11 / unlimited）",
+    )
+    parser.add_argument(
+        "--sparring-ckpt",
+        default=None,
+        help="显式指定陪练网检查点路径（例如 models/sparring_net_rotation_s11/model.pt）",
+    )
     args = parser.parse_args(argv)
 
     deck_id, _job_cfg, cfg_path = register_and_build_job(
@@ -145,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         arena_min_rating=args.arena_min_rating,
         cosine_lr=not bool(args.no_cosine_lr),
         select_best=not bool(args.no_select_best),
+        opponent_pool=args.opponent_pool,
+        sparring_ckpt=args.sparring_ckpt,
     )
     print(f"已就绪卡组 `{deck_id}`，Colab 训练任务配置已写入：{cfg_path}")
     return 0

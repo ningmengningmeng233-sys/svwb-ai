@@ -9,6 +9,7 @@ from pathlib import Path
 import tarfile
 from typing import Any
 
+from svwb_ai.decks.registry import VALID_OPPONENT_POOLS
 from svwb_ai.rl.gates import GateReport
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -149,6 +150,8 @@ def build_colab_job_config(
     arena_min_rating: int | None = None,
     cosine_lr: bool = True,
     select_best: bool = True,
+    opponent_pool: str = "all",
+    sparring_ckpt: Path | str | None = None,
 ) -> dict[str, Any]:
     """生成可供 Colab 执行的一键训练任务配置字典。"""
     decks = [str(d).strip() for d in deck_ids if str(d).strip()]
@@ -157,11 +160,17 @@ def build_colab_job_config(
     preset_norm = str(preset).strip().lower()
     if preset_norm not in ("full", "fast"):
         raise ValueError(f"不支持的训练预设：{preset}（仅支持 full / fast）")
+    pool_norm = str(opponent_pool).strip().lower()
+    if pool_norm not in VALID_OPPONENT_POOLS:
+        raise ValueError(
+            f"不支持的对手池：{opponent_pool!r}（仅支持 {', '.join(VALID_OPPONENT_POOLS)}）"
+        )
 
     gpus = list(gpu_preference) if gpu_preference else ["H100", "A100", "L4"]
     decks_arg = ",".join(decks)
     use_disc = bool(use_discrete_hand_emb)
     arena_npz_str = str(arena_replay_npz).strip() if arena_replay_npz is not None else ""
+    sparring_str = str(sparring_ckpt).strip() if sparring_ckpt is not None else ""
     cmd_parts = [
         "python -m svwb_ai.colab_pipeline.remote_worker",
         f"--decks {decks_arg}",
@@ -171,6 +180,10 @@ def build_colab_job_config(
     ]
     if use_disc:
         cmd_parts.append("--discrete-hand-emb")
+    if pool_norm != "all":
+        cmd_parts.append(f"--opponent-pool {pool_norm}")
+    if sparring_str:
+        cmd_parts.append(f"--sparring-ckpt {sparring_str}")
     if arena_npz_str:
         cmd_parts.append(f"--arena-replay-npz {arena_npz_str}")
     if arena_bc_weight is not None:
@@ -191,6 +204,8 @@ def build_colab_job_config(
         "custom_decks_file": str(custom_decks_file) if custom_decks_file is not None else "data/decks/custom_decks.json",
         "output_archive": "/content/svwb_out.tar.gz",
         "use_discrete_hand_emb": use_disc,
+        "opponent_pool": pool_norm,
+        "sparring_ckpt": sparring_str or None,
         "arena_replay_npz": arena_npz_str or None,
         "arena_bc_weight": float(arena_bc_weight) if arena_bc_weight is not None else 0.35,
         "arena_min_rating": int(arena_min_rating) if arena_min_rating is not None else 1550,

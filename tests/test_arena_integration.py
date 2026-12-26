@@ -546,3 +546,48 @@ def test_sync_arena_s11_multipage_max_per_class_and_s10_purge(tmp_path):
             update_meta=True,
         )
     assert not unwritten_snap.exists()
+
+
+def test_all_14_ace_decks_valid_and_pool_isolated():
+    DeckRegistry.default.cache_clear()
+    reg = DeckRegistry.default()
+    aces = reg.ace_decks()
+    expected_ids = {
+        # 原有 7 套
+        "dragon_ramp",
+        "rune_experiment",
+        "sword_midrange",
+        "u_rune_pure_spellboost_s11",
+        "u_rune_atao_spellboost_s11",
+        "u_rune_water_dragon_sb_s11",
+        "u_rune_sylva_spell_s11",
+        # 新增 7 套（5 指定 + 2 无限快攻）
+        "r_portal_orchis_s11",
+        "r_elf_dd_s11",
+        "r_haven_rabbit_s11",
+        "r_witch_chimera_s11",
+        "r_nightmare_cerb_s11",
+        "u_forest_aggro_s11",
+        "u_nightmare_aggro_s11",
+    }
+    assert set(aces.keys()) == expected_ids
+    for did, spec in aces.items():
+        assert len(spec.cards) == 40, f"{did} len != 40"
+        assert reg.validate_unlimited(spec.class_id, spec.cards) == [], f"{did} invalid"
+
+    # 核心新卡校验
+    assert 11174110 in aces["r_portal_orchis_s11"].cards
+    assert 11114120 in aces["r_elf_dd_s11"].cards
+    assert 11154120 in aces["r_nightmare_cerb_s11"].cards
+    assert aces["u_nightmare_aggro_s11"].cards.count(11154120) == 3
+    assert aces["u_nightmare_aggro_s11"].cards.count(10852110) == 0
+    assert aces["u_nightmare_aggro_s11"].cards.count(10051110) == 1
+
+    rot_ids = {d.id for d in reg.filter_opponents("rotation_s11")}
+    unl_ids = {d.id for d in reg.filter_opponents("unlimited")}
+    for rid in ("r_portal_orchis_s11", "r_elf_dd_s11", "r_haven_rabbit_s11", "r_witch_chimera_s11", "r_nightmare_cerb_s11"):
+        assert rid in rot_ids
+        assert rid not in unl_ids
+    for uid in ("u_forest_aggro_s11", "u_nightmare_aggro_s11"):
+        assert uid in unl_ids
+        assert uid not in rot_ids

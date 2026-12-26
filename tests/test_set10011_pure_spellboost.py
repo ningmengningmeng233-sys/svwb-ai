@@ -61,8 +61,8 @@ PURE_SPELLBOOST_40: list[int] = (
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 987
-    assert rules == 1283
+    assert cards == 990
+    assert rules == 1288
 
 
 def _build_main_spec(
@@ -123,7 +123,7 @@ def _attack_action(attacker_slot: int, target_slot: int) -> int:
 def test_bundle_append_only_indices_and_normalizer():
     raw = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
     cards = raw["cards"]
-    assert len(cards) == 987
+    assert len(cards) == 990
     assert len(cards) < 1024
 
     # 校验既有 0..981 索引锚点零位移（保护已有 ONNX 模型 Embedding 索引）
@@ -131,7 +131,7 @@ def test_bundle_append_only_indices_and_normalizer():
     assert cards[980]["card_id"] == 90074310
     assert cards[981]["card_id"] == 90074320
 
-    tail = cards[982:]
+    tail = cards[982:987]
     assert [c["card_id"] for c in tail] == [
         CARD_CUPID_SHOT,
         CARD_WINTER_OWL,
@@ -145,7 +145,7 @@ def test_bundle_append_only_indices_and_normalizer():
 
     CardNormalizer.default.cache_clear()
     norm = CardNormalizer.default()
-    assert len(norm.known_bundle_ids) == 987
+    assert len(norm.known_bundle_ids) == 990
     assert norm.card_name_cn(CARD_CUPID_SHOT) == "丘比特的一击"
     assert norm.card_name_cn(CARD_WINTER_OWL) == "寒空的魔法猫头鹰"
     assert norm.card_name_cn(CARD_SEA_WALK) == "海上漫步"

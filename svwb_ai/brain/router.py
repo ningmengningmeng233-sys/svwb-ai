@@ -569,9 +569,9 @@ class BrainRouter:
         if not rep_path.is_file():
             return False
         try:
-            return json.loads(rep_path.read_text(encoding="utf-8")).get("passed") is False
+            return json.loads(rep_path.read_text(encoding="utf-8")).get("passed") is not True
         except Exception:
-            return False
+            return True
 
     def _model_net_blend(self, routed_model: str) -> tuple[float, int]:
         """按 eval_report.json 实测门禁状态与测试口径对齐融合权重，不截断关键合法招法。"""

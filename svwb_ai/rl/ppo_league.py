@@ -73,6 +73,7 @@ class PPOConfig:
     cosine_lr: bool = True
     min_lr_ratio: float = 0.15
     select_best_ckpt: bool = True
+    opponent_pool: str = "all"
 
 
 class HardPFSPPool:
@@ -146,7 +147,7 @@ def run_stage_b_ppo_league(
     ensure_bundle_loaded()
     registry = DeckRegistry.default()
     target_spec = _resolve_target_deck(deck_id, registry)
-    metas = registry.meta_archetypes()
+    metas = registry.filter_opponents(cfg.opponent_pool)
 
     dev = torch.device(cfg.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     if dev.type == "cuda":
@@ -612,6 +613,7 @@ def run_stage_b_ppo_league(
             "final_pfsp_wr": float(final_pfsp_wr),
             "selected_best_ckpt": bool(selected_best),
             "cosine_lr": bool(cfg.cosine_lr),
+            "opponent_pool": str(cfg.opponent_pool),
         },
     )
     if cfg.save_onnx:

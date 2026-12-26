@@ -221,6 +221,18 @@ impl Engine {
         }
         let hid = self.append_hand_card(controller, DeckEntry::plain(def), origin, None);
         let hi = self.find_hand_card(controller, hid).unwrap();
+        if (!effect.keywords.is_empty() || effect.keyword.is_some()) && def.is_follower {
+            let efp = expires_for_player(effect.duration, controller, Some(self.state.active_player));
+            let dur = effect.duration.as_str();
+            if let Some(kw) = &effect.keyword {
+                let rt = rt_strict(kw);
+                self.pm(controller).hand[hi].add_keyword(rt, dur, efp);
+            }
+            for kw in &effect.keywords {
+                let rt = rt_strict(kw);
+                self.pm(controller).hand[hi].add_keyword(rt, dur, efp);
+            }
+        }
         if let Some(tk) = &effect.target_key {
             let snap = Self::bound_hand_snapshot(controller, &self.p(controller).hand[hi]);
             self.bind_targets(fid, tk, &[hid], effect, Some(vec![snap]));

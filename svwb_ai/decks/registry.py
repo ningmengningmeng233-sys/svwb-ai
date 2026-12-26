@@ -27,6 +27,24 @@ CLASS_NAMES_CN: dict[int, str] = {
     7: "超越者",
 }
 
+VALID_OPPONENT_POOLS: tuple[str, ...] = ("all", "rotation_s11", "unlimited")
+_ROTATION_S11_PREFIXES: tuple[str, ...] = ("arena_s11_", "r_")
+_ROTATION_S11_EXACT_IDS: frozenset[str] = frozenset({"u_rune_sylva_spell_s11"})
+_UNLIMITED_T0_SPELLBOOST_IDS: tuple[str, ...] = (
+    "u_rune_atao_spellboost_s11",
+    "u_rune_pure_spellboost_s11",
+    "u_rune_water_dragon_sb_s11",
+    "u_rune_spellboost_std",
+    "rune_spellboost_dclimb",
+)
+# 每 25 格 CRN 配对中均匀分配 8 格（32%）给无限 T0 增幅对手，其余 17 格（68%）轮转覆盖其他职业
+_UNLIMITED_T0_SB_SLOTS_PER_25: frozenset[int] = frozenset({0, 3, 6, 9, 12, 15, 18, 21})
+_UNLIMITED_OTHER_CLASS_ORDER: tuple[int, ...] = (1, 2, 4, 5, 6, 7, 3)
+
+
+def _is_rotation_s11_id(deck_id: str) -> bool:
+    return deck_id.startswith(_ROTATION_S11_PREFIXES) or deck_id in _ROTATION_S11_EXACT_IDS
+
 
 @dataclass(frozen=True)
 class DeckSpec:
@@ -127,6 +145,91 @@ class DeckRegistry:
     def meta_archetypes(self) -> list[DeckSpec]:
         """返回覆盖全部 7 职业的 >=25 套全卡池主流构筑列表。"""
         return list(self._metas)
+
+    def filter_opponents(self, pool: str = "all") -> list[DeckSpec]:
+        """按赛制隔离策略返回确定性对手池列表（all / rotation_s11 / unlimited）。"""
+        pool_norm = str(pool).strip().lower()
+        if pool_norm not in VALID_OPPONENT_POOLS:
+            raise ValueError(
+                f"不支持的对手池：{pool!r}（仅支持 {', '.join(VALID_OPPONENT_POOLS)}）"
+            )
+
+        if pool_norm == "all":
+            return self.meta_archetypes()
+
+        if pool_norm == "rotation_s11":
+            seen: set[str] = set()
+            rot_decks: list[DeckSpec] = []
+            for spec in (*self._aces.values(), *self._metas):
+                if spec.id in seen or not _is_rotation_s11_id(spec.id):
+                    continue
+                seen.add(spec.id)
+                rot_decks.append(spec)
+            if not rot_decks:
+                raise RuntimeError(
+                    "rotation_s11 对手池为空：未在注册表中找到任何 arena_s11_* / r_* / u_rune_sylva_spell_s11 卡组"
+                )
+            return rot_decks
+
+        # pool_norm == "unlimited": 严格排除所有指定 S11 卡组，并构造每 25 格占 8 格 (32%) T0 增幅的分层序列
+        unlimited_by_id: dict[str, DeckSpec] = {}
+        for spec in (*self._metas, *self._aces.values()):
+            if _is_rotation_s11_id(spec.id) or spec.id in unlimited_by_id:
+                continue
+            unlimited_by_id[spec.id] = spec
+
+        if not unlimited_by_id:
+            raise RuntimeError("unlimited 对手池为空：未在注册表中找到任何无限制卡组")
+
+        t0_sb: list[DeckSpec] = [
+            unlimited_by_id[did]
+            for did in _UNLIMITED_T0_SPELLBOOST_IDS
+            if did in unlimited_by_id
+        ]
+        t0_sb_ids = {spec.id for spec in t0_sb}
+
+        by_class: dict[int, list[DeckSpec]] = {}
+        for did, spec in unlimited_by_id.items():
+            if did in t0_sb_ids:
+                continue
+            by_class.setdefault(int(spec.class_id), []).append(spec)
+
+        class_order: list[int] = [c for c in _UNLIMITED_OTHER_CLASS_ORDER if c in by_class]
+        for extra_cls in sorted(by_class):
+            if extra_cls not in class_order:
+                class_order.append(extra_cls)
+
+        interleaved_others: list[DeckSpec] = []
+        round_idx = 0
+        while True:
+            added = False
+            for cls_id in class_order:
+                bucket = by_class[cls_id]
+                if round_idx < len(bucket):
+                    interleaved_others.append(bucket[round_idx])
+                    added = True
+            if not added:
+                break
+            round_idx += 1
+
+        if not t0_sb:
+            return interleaved_others
+        if not interleaved_others:
+            return t0_sb
+
+        n_blocks = max(1, math.ceil(len(interleaved_others) / 17))
+        stratified: list[DeckSpec] = []
+        sb_cursor = 0
+        other_cursor = 0
+        for _ in range(n_blocks):
+            for slot in range(25):
+                if slot in _UNLIMITED_T0_SB_SLOTS_PER_25:
+                    stratified.append(t0_sb[sb_cursor % len(t0_sb)])
+                    sb_cursor += 1
+                else:
+                    stratified.append(interleaved_others[other_cursor % len(interleaved_others)])
+                    other_cursor += 1
+        return stratified
 
     def validate_unlimited(self, class_id: int, cards: list[int]) -> list[str]:
         """按无限制官方构筑规则校验 40 张卡组合法性，返回中文错误列表（合法为空列表）。"""

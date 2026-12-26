@@ -8,8 +8,15 @@ import json
 import logging
 import os
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
 from collections import Counter
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +52,137 @@ DEFAULT_REPLAY_NPZ_PATH = _REPO_ROOT / "data" / "decks" / "arena_s11_replays.npz
 OBS_V3_DIM = 1024
 ORACLE_DIM = 256
 STRICT_SEASON = STRICT_S11_SEASON
+PER_CLASS_HARVEST_ORDER: tuple[int, ...] = (7, 1, 6, 5, 3, 4, 2)
+_MAX_GZIP_BYTES = 32 * 1024 * 1024
+
+
+class _GzipArenaClient:
+    """内部公开只读 GET 传输包装：显式启用 Accept-Encoding: gzip（带解压上限、温和节流与瞬时 TLS 抖动重试）。"""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 20.0,
+        user_agent: str = "svwb-ai/1.0",
+        min_interval_sec: float = 0.06,
+        max_retries: int = 4,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = float(timeout)
+        self.user_agent = user_agent
+        self.min_interval_sec = max(0.0, float(min_interval_sec))
+        self.max_retries = max(1, int(max_retries))
+        self._rate_lock = threading.Lock()
+        self._last_req_ts = 0.0
+
+    def _throttle(self) -> None:
+        if self.min_interval_sec <= 0.0:
+            return
+        with self._rate_lock:
+            now = time.monotonic()
+            wait = self.min_interval_sec - (now - self._last_req_ts)
+            if wait > 0:
+                time.sleep(wait)
+                now = time.monotonic()
+            self._last_req_ts = now
+
+    def _get_dict(self, path: str, *, query: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = f"{self.base_url}{path if path.startswith('/') else '/' + path}"
+        if query:
+            filtered = {
+                k: ("true" if v is True else "false" if v is False else str(v))
+                for k, v in query.items()
+                if v is not None
+            }
+            if filtered:
+                url = f"{url}?{urllib.parse.urlencode(filtered)}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+                "User-Agent": self.user_agent,
+            },
+            method="GET",
+        )
+        last_exc: ArenaApiError | None = None
+        for attempt in range(self.max_retries):
+            self._throttle()
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = resp.read()
+                    if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        raw = d.decompress(raw, _MAX_GZIP_BYTES + 1)
+                        if len(raw) > _MAX_GZIP_BYTES or d.unconsumed_tail:
+                            raise ArenaApiError(f"Arena API gzip 响应超出上限 ({path})", url=url)
+                    parsed = json.loads(raw.decode("utf-8")) if raw else {}
+                    if parsed is None:
+                        return {}
+                    if not isinstance(parsed, dict):
+                        raise ArenaApiError(f"Arena API 响应类型异常 ({path}): 期望 dict", url=url)
+                    return parsed
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    err_raw = exc.read()
+                    if exc.headers and (exc.headers.get("Content-Encoding") or "").lower() == "gzip":
+                        err_raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(err_raw, 65536)
+                    body = err_raw.decode("utf-8", errors="replace")[:500]
+                except Exception:
+                    body = ""
+                err = ArenaApiError(
+                    f"Arena API HTTP {exc.code} (GET {path}): {body or exc.reason}",
+                    status_code=int(exc.code),
+                    url=url,
+                    body=body,
+                )
+                # 仅对 429 / 5xx 瞬时错误退避重试，404/409 等直接返回
+                if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < self.max_retries:
+                    last_exc = err
+                    time.sleep(0.4 * (1.8 ** attempt))
+                    continue
+                raise err from exc
+            except (urllib.error.URLError, TimeoutError, OSError, EOFError, zlib.error, json.JSONDecodeError) as exc:
+                last_exc = ArenaApiError(f"Arena API 请求失败 (GET {path}): {exc}", url=url)
+                if attempt + 1 < self.max_retries:
+                    time.sleep(0.4 * (1.8 ** attempt))
+                    continue
+                raise last_exc from exc
+        raise last_exc or ArenaApiError(f"Arena API 请求失败 (GET {path})", url=url)
+
+    def get_leaderboard(self, *, page: int = 1, page_size: int = 100, scope: str | None = None, season: int | None = None) -> dict[str, Any]:
+        return self._get_dict(
+            "/api/leaderboard",
+            query={"page": int(page), "pageSize": int(page_size), "scope": scope, "season": season},
+        )
+
+    def list_agent_games(self, agent_id: str, *, page: int = 1, page_size: int = 50) -> dict[str, Any]:
+        safe_id = urllib.parse.quote(str(agent_id), safe="")
+        return self._get_dict(
+            f"/api/agents/{safe_id}/games",
+            query={"page": int(page), "pageSize": int(page_size)},
+        )
+
+    def spectate_game(self, game_id: str) -> dict[str, Any]:
+        safe_id = urllib.parse.quote(str(game_id), safe="")
+        return self._get_dict(f"/api/games/{safe_id}/spectate")
+
+
+def _maybe_wrap_gzip_client(client: Any) -> Any:
+    if (
+        isinstance(client, SvAiArenaClient)
+        and getattr(client, "_urlopen", None) is urllib.request.urlopen
+        and not getattr(client, "_api_key", None)
+    ):
+        return _GzipArenaClient(
+            client.base_url,
+            timeout=client.timeout,
+            user_agent=client.user_agent,
+            min_interval_sec=getattr(client, "min_interval_sec", 0.06),
+        )
+    return client
 
 
 @dataclass
@@ -63,6 +201,8 @@ class ReplayHarvestStats:
     npz_size_bytes: int
     synced_at_utc: str
     dropped_substeps: int = 0
+    class_sample_counts: dict[str, int] = field(default_factory=dict)
+    per_class_quota: int | None = None
 
 
 def _safe_int(val: Any, default: int = 0) -> int:
@@ -498,24 +638,54 @@ def harvest_s11_replay_dataset(
     agent_page_size: int = 50,
     include_mulligan: bool = True,
     allow_empty: bool = False,
+    per_class_quota: int | None = None,
+    fetch_workers: int = 1,
 ) -> ReplayHarvestStats:
     """扫描纯 S11 100% 支持的高分 Agent（严格按唯一 `agentId` + 逐局 `season=11` + 起手牌表子集校验）并落盘 `.npz`。"""
-    arena_client = client or SvAiArenaClient(min_interval_sec=0.06)
+    if per_class_quota is not None and int(per_class_quota) <= 0:
+        raise ValueError(f"per_class_quota 必须为正整数，实际收到: {per_class_quota!r}")
+    quota_limit = int(per_class_quota) if per_class_quota is not None else None
+    workers = max(1, int(fetch_workers))
+
+    raw_client = client or SvAiArenaClient(min_interval_sec=0.06)
+    arena_client = _maybe_wrap_gzip_client(raw_client)
     bundle_cards = load_bundle_cards(bundle_path)
     by_id, jp_lookup, verified_season = _fetch_all_s11_leaderboard_agents(arena_client, bundle_cards)
     bridge = ArenaStateBridge(bundle_path=bundle_path, card_name_lookup=jp_lookup)
 
     supported_agents = [info for info in by_id.values() if info.get("supported")]
-    # 优先扫描全部巫师支持 Agent + 高分支持 Agent
-    supported_agents.sort(
-        key=lambda a: (1 if a["class_id"] == 3 else 0, int(a["rating"])),
-        reverse=True,
-    )
+    if quota_limit is not None:
+        # 多职业均衡采集：聚焦 >= min_rating-80 的高分全职业（候选局必含至少一方 >= min_rating，省去大量低分无效扫描）
+        supported_per_class = Counter(
+            int(a["class_id"]) for a in supported_agents if int(a["rating"]) >= min_rating
+        )
+        scan_agents = [
+            a for a in supported_agents
+            if int(a["rating"]) >= min_rating - 80 or supported_per_class[int(a["class_id"])] == 0
+        ]
+        scan_agents.sort(
+            key=lambda a: (1 if int(a["rating"]) >= min_rating else 0, int(a["rating"])),
+            reverse=True,
+        )
+    else:
+        # 默认兼容模式：优先扫描全部巫师支持 Agent + 高分支持 Agent
+        supported_per_class = Counter()
+        scan_agents = list(supported_agents)
+        scan_agents.sort(
+            key=lambda a: (1 if a["class_id"] == 3 else 0, int(a["rating"])),
+            reverse=True,
+        )
 
-    candidate_games: dict[str, dict[str, Any]] = {}
-    for ag in supported_agents:
+    def _scan_one_agent(ag: dict[str, Any]) -> list[dict[str, Any]]:
         aid = ag["agent_id"]
-        pages_for_agent = agent_pages if (ag["class_id"] == 3 or ag["rating"] >= 1600) else 1
+        if quota_limit is not None:
+            if int(ag["rating"]) >= min_rating:
+                pages_for_agent = max(agent_pages, 4) if supported_per_class[int(ag["class_id"])] <= 2 else agent_pages
+            else:
+                pages_for_agent = 1
+        else:
+            pages_for_agent = agent_pages if (ag["class_id"] == 3 or ag["rating"] >= 1600) else 1
+        found: list[dict[str, Any]] = []
         for pg in range(1, pages_for_agent + 1):
             try:
                 resp = arena_client.list_agent_games(aid, page=pg, page_size=agent_page_size)
@@ -529,64 +699,53 @@ def harvest_s11_replay_dataset(
             if not games:
                 break
             for g in games:
-                if not isinstance(g, dict) or not is_season_11_payload(g):
-                    continue
-                if g.get("status") != "finished" or g.get("isAborted"):
-                    continue
-                gid = str(g.get("gameId") or "").strip()
-                if not gid or gid in candidate_games:
-                    continue
-                # 仅按唯一 agentId 精确匹配，杜绝重名 Agent 串牌表
-                f_aid = str(g.get("firstAgentId") or "").strip()
-                s_aid = str(g.get("secondAgentId") or "").strip()
-                f_info = by_id.get(f_aid) if f_aid else None
-                s_info = by_id.get(s_aid) if s_aid else None
-                if not (f_info and s_info and f_info["supported"] and s_info["supported"]):
-                    continue
-                r1 = _safe_int(g.get("firstAgentRating"), f_info["rating"])
-                r2 = _safe_int(g.get("secondAgentRating"), s_info["rating"])
-                if max(r1, r2) < min_rating:
-                    continue
-                is_witch = bool(f_info["class_id"] == 3 or s_info["class_id"] == 3)
-                candidate_games[gid] = {
-                    "game_id": gid,
-                    "first_info": f_info,
-                    "second_info": s_info,
-                    "first_rating": r1,
-                    "second_rating": r2,
-                    "is_witch": is_witch,
-                    "both_min": bool(r1 >= min_rating and r2 >= min_rating),
-                    "both_1600": bool(r1 >= 1600 and r2 >= 1600),
-                    "max_1600": bool(max(r1, r2) >= 1600),
-                    "avg_rating": (r1 + r2) // 2,
-                    "turn_count": _safe_int(g.get("turnCount"), 0),
-                }
+                if isinstance(g, dict) and is_season_11_payload(g):
+                    found.append(g)
             tp = _safe_int(resp.get("totalPages"), 1)
             if pg >= tp:
                 break
+        return found
 
-    # 排序：1) 双方达标巫师局 -> 2) 高分巫师局 -> 3) 双方>=1600大师局 -> 4) 双方>=min_rating -> 5) 均分降序
-    ordered_cands = sorted(
-        candidate_games.values(),
-        key=lambda c: (
-            int(c["is_witch"] and c["both_min"]),
-            int(c["is_witch"]),
-            int(c["both_1600"]),
-            int(c["both_min"]),
-            int(c["max_1600"]),
-            int(c["avg_rating"]),
-            int(c["turn_count"]),
-        ),
-        reverse=True,
-    )
+    if workers > 1 and len(scan_agents) > 1:
+        _LOGGER.info("并行扫描 %d 个 S11 支持 Agent 对局历史 (workers=%d)...", len(scan_agents), workers)
+        with ThreadPoolExecutor(max_workers=workers) as scan_pool:
+            agent_game_batches = list(scan_pool.map(_scan_one_agent, scan_agents))
+    else:
+        agent_game_batches = [_scan_one_agent(ag) for ag in scan_agents]
 
-    _LOGGER.info(
-        "S11 扫描完成：100%%支持 Agent=%d，发现双方100%%支持完赛候选对局=%d（巫师对局=%d），目标采集=%d",
-        len(supported_agents),
-        len(ordered_cands),
-        sum(1 for c in ordered_cands if c["is_witch"]),
-        max_games,
-    )
+    candidate_games: dict[str, dict[str, Any]] = {}
+    for games_batch in agent_game_batches:
+        for g in games_batch:
+            if g.get("status") != "finished" or g.get("isAborted"):
+                continue
+            gid = str(g.get("gameId") or "").strip()
+            if not gid or gid in candidate_games:
+                continue
+            # 仅按唯一 agentId 精确匹配，杜绝重名 Agent 串牌表
+            f_aid = str(g.get("firstAgentId") or "").strip()
+            s_aid = str(g.get("secondAgentId") or "").strip()
+            f_info = by_id.get(f_aid) if f_aid else None
+            s_info = by_id.get(s_aid) if s_aid else None
+            if not (f_info and s_info and f_info["supported"] and s_info["supported"]):
+                continue
+            r1 = _safe_int(g.get("firstAgentRating"), f_info["rating"])
+            r2 = _safe_int(g.get("secondAgentRating"), s_info["rating"])
+            if max(r1, r2) < min_rating:
+                continue
+            is_witch = bool(f_info["class_id"] == 3 or s_info["class_id"] == 3)
+            candidate_games[gid] = {
+                "game_id": gid,
+                "first_info": f_info,
+                "second_info": s_info,
+                "first_rating": r1,
+                "second_rating": r2,
+                "is_witch": is_witch,
+                "both_min": bool(r1 >= min_rating and r2 >= min_rating),
+                "both_1600": bool(r1 >= 1600 and r2 >= 1600),
+                "max_1600": bool(max(r1, r2) >= 1600),
+                "avg_rating": (r1 + r2) // 2,
+                "turn_count": _safe_int(g.get("turnCount"), 0),
+            }
 
     batches: list[dict[str, np.ndarray]] = []
     games_harvested = 0
@@ -594,32 +753,36 @@ def harvest_s11_replay_dataset(
     main_total_all = 0
     main_matched_all = 0
     dropped_substeps_box = [0]
+    class_game_counts: Counter[int] = Counter()
 
-    for cand in ordered_cands:
-        if games_harvested >= max_games:
-            break
-        gid = cand["game_id"]
+    def _fetch_spec(gid: str) -> dict[str, Any] | None:
         try:
-            spec = arena_client.spectate_game(gid)
+            return arena_client.spectate_game(gid)
         except ArenaApiError as exc:
             if exc.status_code == 409:
                 _LOGGER.debug("跳过 409 对局 %s", gid)
             else:
                 _LOGGER.warning("拉取观战 %s 失败 (status=%s): %s", gid, exc.status_code, exc)
-            continue
+            return None
+
+    def _consume_spec(cand: dict[str, Any], spec: dict[str, Any] | None) -> bool:
+        nonlocal games_harvested, witch_games, main_total_all, main_matched_all
+        if spec is None:
+            return False
+        gid = cand["game_id"]
 
         if not is_season_11_payload(spec):
             _LOGGER.warning("跳过非 S11 观战复盘 %s (season=%r)", gid, spec.get("season"))
-            continue
+            return False
         if spec.get("status") != "finished" or spec.get("isAborted") or not spec.get("handsRevealed"):
-            continue
+            return False
 
         f_info = cand["first_info"]
         s_info = cand["second_info"]
         spec_f_aid = str(spec.get("firstAgentId") or "").strip()
         spec_s_aid = str(spec.get("secondAgentId") or "").strip()
         if (spec_f_aid and spec_f_aid != f_info["agent_id"]) or (spec_s_aid and spec_s_aid != s_info["agent_id"]):
-            continue
+            return False
 
         r1 = _safe_int(spec.get("firstAgentRating"), cand["first_rating"])
         r2 = _safe_int(spec.get("secondAgentRating"), cand["second_rating"])
@@ -637,26 +800,218 @@ def harvest_s11_replay_dataset(
             dropped_substeps_out=dropped_substeps_box,
         )
         if arrs["action"].shape[0] == 0:
-            continue
+            return False
 
         batches.append(arrs)
         games_harvested += 1
+        c1 = int(f_info["class_id"])
+        c2 = int(s_info["class_id"])
+        class_game_counts[c1] += 1
+        if c2 != c1:
+            class_game_counts[c2] += 1
         if cand["is_witch"]:
             witch_games += 1
         main_total_all += m_tot
         main_matched_all += m_hit
 
-        if games_harvested % 25 == 0:
+        if games_harvested % 10 == 0:
             cur_samples = sum(int(b["action"].shape[0]) for b in batches)
             cur_rate = (main_matched_all / main_total_all) if main_total_all else 0.0
             _LOGGER.info(
-                "已采集 %d/%d 场 S11 对局（巫师局=%d，累计样本=%d，主阶段匹配率=%.2f%%）",
+                "已采集 %d/%d 场 S11 对局（分职业局数=%s，累计样本=%d，主阶段匹配率=%.2f%%）",
                 games_harvested,
                 max_games,
-                witch_games,
+                {k: class_game_counts[k] for k in sorted(class_game_counts)},
                 cur_samples,
                 cur_rate * 100.0,
             )
+        return True
+
+    def _try_harvest_cand(cand: dict[str, Any]) -> bool:
+        return _consume_spec(cand, _fetch_spec(cand["game_id"]))
+
+    def _process_wave(wave: list[dict[str, Any]], pool: ThreadPoolExecutor | None) -> int:
+        if not wave:
+            return 0
+        if pool is not None and len(wave) > 1:
+            specs = list(pool.map(lambda c: _fetch_spec(c["game_id"]), wave))
+        else:
+            specs = [_fetch_spec(c["game_id"]) for c in wave]
+        hits = 0
+        for cand, spec in zip(wave, specs):
+            if games_harvested >= max_games:
+                break
+            if _consume_spec(cand, spec):
+                hits += 1
+        return hits
+
+    if quota_limit is not None:
+        # 按职业优先序 [7, 1, 6, 5, 3, 4, 2] 构建各自高分候选队列
+        class_queues: dict[int, list[dict[str, Any]]] = {cls_id: [] for cls_id in PER_CLASS_HARVEST_ORDER}
+        for cand in candidate_games.values():
+            c1 = int(cand["first_info"]["class_id"])
+            c2 = int(cand["second_info"]["class_id"])
+            for cls_id in ({c1, c2}):
+                if cls_id in class_queues:
+                    class_queues[cls_id].append(cand)
+        for cls_id, q in class_queues.items():
+            q.sort(
+                key=lambda c, cid=cls_id: (
+                    int(c["both_min"]),
+                    int(c["both_1600"]),
+                    int(
+                        max(
+                            c["first_rating"] if int(c["first_info"]["class_id"]) == cid else 0,
+                            c["second_rating"] if int(c["second_info"]["class_id"]) == cid else 0,
+                        )
+                    ),
+                    int(c["avg_rating"]),
+                    int(c["turn_count"]),
+                ),
+                reverse=True,
+            )
+
+        _LOGGER.info(
+            "S11 多职业均衡扫描完成：100%%支持 Agent=%d，双方支持候选=%d（分职业队列=%s），per_class_quota=%d，目标采集=%d，workers=%d",
+            len(supported_agents),
+            len(candidate_games),
+            {cls_id: len(class_queues[cls_id]) for cls_id in PER_CLASS_HARVEST_ORDER if class_queues[cls_id]},
+            quota_limit,
+            max_games,
+            workers,
+        )
+
+        attempted_gids: set[str] = set()
+        class_cursor: dict[int, int] = {cls_id: 0 for cls_id in PER_CLASS_HARVEST_ORDER}
+
+        def _pop_next_for_class(cls_id: int) -> dict[str, Any] | None:
+            q = class_queues[cls_id]
+            idx = class_cursor[cls_id]
+            while idx < len(q):
+                cand = q[idx]
+                idx += 1
+                gid = cand["game_id"]
+                if gid not in attempted_gids:
+                    attempted_gids.add(gid)
+                    class_cursor[cls_id] = idx
+                    return cand
+            class_cursor[cls_id] = idx
+            return None
+
+        pool_ctx = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+        try:
+            # Phase 1: 轮转配额阶段，优先保证每个职业达到 per_class_quota 局
+            while games_harvested < max_games:
+                if pool_ctx is None:
+                    progressed = False
+                    for cls_id in PER_CLASS_HARVEST_ORDER:
+                        if games_harvested >= max_games:
+                            break
+                        if class_game_counts[cls_id] >= quota_limit:
+                            continue
+                        while True:
+                            cand = _pop_next_for_class(cls_id)
+                            if cand is None:
+                                break
+                            progressed = True
+                            if _try_harvest_cand(cand):
+                                break
+                    if not progressed:
+                        break
+                else:
+                    wave: list[dict[str, Any]] = []
+                    for cls_id in PER_CLASS_HARVEST_ORDER:
+                        if len(wave) >= max_games - games_harvested:
+                            break
+                        if class_game_counts[cls_id] >= quota_limit:
+                            continue
+                        cand = _pop_next_for_class(cls_id)
+                        if cand is not None:
+                            wave.append(cand)
+                    if not wave:
+                        break
+                    _process_wave(wave, pool_ctx)
+
+            # Phase 2: 若全部职业已达标或队列见底但仍未满 max_games，按已采最少职业继续轮转补齐
+            while games_harvested < max_games:
+                active_classes = sorted(
+                    (cls_id for cls_id in PER_CLASS_HARVEST_ORDER if class_cursor[cls_id] < len(class_queues[cls_id])),
+                    key=lambda cid: (class_game_counts[cid], PER_CLASS_HARVEST_ORDER.index(cid)),
+                )
+                if not active_classes:
+                    break
+                if pool_ctx is None:
+                    picked_any = False
+                    for cls_id in active_classes:
+                        if games_harvested >= max_games:
+                            break
+                        while True:
+                            cand = _pop_next_for_class(cls_id)
+                            if cand is None:
+                                break
+                            picked_any = True
+                            if _try_harvest_cand(cand):
+                                break
+                    if not picked_any:
+                        break
+                else:
+                    wave = []
+                    need = min(workers, max_games - games_harvested)
+                    while len(wave) < need:
+                        added_round = False
+                        for cls_id in active_classes:
+                            if len(wave) >= need:
+                                break
+                            cand = _pop_next_for_class(cls_id)
+                            if cand is not None:
+                                wave.append(cand)
+                                added_round = True
+                        if not added_round:
+                            break
+                    if not wave:
+                        break
+                    _process_wave(wave, pool_ctx)
+        finally:
+            if pool_ctx is not None:
+                pool_ctx.shutdown(wait=True)
+    else:
+        # 排序：1) 双方达标巫师局 -> 2) 高分巫师局 -> 3) 双方>=1600大师局 -> 4) 双方>=min_rating -> 5) 均分降序
+        ordered_cands = sorted(
+            candidate_games.values(),
+            key=lambda c: (
+                int(c["is_witch"] and c["both_min"]),
+                int(c["is_witch"]),
+                int(c["both_1600"]),
+                int(c["both_min"]),
+                int(c["max_1600"]),
+                int(c["avg_rating"]),
+                int(c["turn_count"]),
+            ),
+            reverse=True,
+        )
+
+        _LOGGER.info(
+            "S11 扫描完成：100%%支持 Agent=%d，发现双方100%%支持完赛候选对局=%d（巫师对局=%d），目标采集=%d，workers=%d",
+            len(supported_agents),
+            len(ordered_cands),
+            sum(1 for c in ordered_cands if c["is_witch"]),
+            max_games,
+            workers,
+        )
+
+        if workers > 1:
+            idx = 0
+            with ThreadPoolExecutor(max_workers=workers) as pool_ctx:
+                while games_harvested < max_games and idx < len(ordered_cands):
+                    batch_n = min(workers, max_games - games_harvested, len(ordered_cands) - idx)
+                    wave = ordered_cands[idx : idx + batch_n]
+                    idx += batch_n
+                    _process_wave(wave, pool_ctx)
+        else:
+            for cand in ordered_cands:
+                if games_harvested >= max_games:
+                    break
+                _try_harvest_cand(cand)
 
     if batches:
         merged = {
@@ -669,11 +1024,15 @@ def harvest_s11_replay_dataset(
     total_samples = int(merged["action"].shape[0])
     if total_samples == 0 and not allow_empty:
         raise RuntimeError(
-            f"采集到的合法 S11 复盘样本数为 0（候选对局={len(ordered_cands)}），拒绝用空文件覆盖 {out_path}！"
+            f"采集到的合法 S11 复盘样本数为 0（候选对局={len(candidate_games)}），拒绝用空文件覆盖 {out_path}！"
             " 如需显式落盘空数据集请传入 allow_empty=True / --allow-empty。"
         )
 
     witch_samples = int(np.sum(merged["actor_class"] == 3)) if total_samples > 0 else 0
+    class_sample_counts: dict[str, int] = {}
+    if total_samples > 0:
+        uniq_cls, uniq_cnt = np.unique(merged["actor_class"], return_counts=True)
+        class_sample_counts = {str(int(k)): int(v) for k, v in zip(uniq_cls.tolist(), uniq_cnt.tolist())}
     avg_match_rate = round(main_matched_all / main_total_all, 4) if main_total_all > 0 else 0.0
     synced_at_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     dropped_substeps_total = int(dropped_substeps_box[0])
@@ -684,6 +1043,8 @@ def harvest_s11_replay_dataset(
         "witch_games": witch_games,
         "total_samples": total_samples,
         "witch_samples": witch_samples,
+        "class_sample_counts": class_sample_counts,
+        "per_class_quota": quota_limit,
         "avg_match_rate": avg_match_rate,
         "main_moves_total": main_total_all,
         "main_moves_matched": main_matched_all,
@@ -713,6 +1074,8 @@ def harvest_s11_replay_dataset(
         npz_size_bytes=size_bytes,
         synced_at_utc=synced_at_utc,
         dropped_substeps=dropped_substeps_total,
+        class_sample_counts=class_sample_counts,
+        per_class_quota=quota_limit,
     )
 
 
@@ -722,6 +1085,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-games", type=int, default=140, help="最大采集完赛对局数")
     p.add_argument("--min-rating", type=int, default=1550, help="最低 Elo 分数门槛")
     p.add_argument("--agent-pages", type=int, default=2, help="高分/巫师 Agent 扫描历史页数")
+    p.add_argument("--per-class-quota", type=int, default=None, help="按职业轮转均衡采集的目标局数配额（默认关闭以保持向后兼容）")
+    p.add_argument("--workers", type=int, default=1, help="观战复盘并发预取线程数（默认 1，实盘推荐 6）")
     p.add_argument("--min-interval-sec", type=float, default=0.06, help="API 请求最小节流间隔秒数")
     p.add_argument("--no-mulligan", action="store_true", help="跳过开局换牌样本，仅保留主阶段动作")
     p.add_argument("--allow-empty", action="store_true", help="允许在 0 样本时写入空 .npz（默认拒绝以保护既有数据）")
@@ -741,6 +1106,8 @@ def main(argv: list[str] | None = None) -> int:
         agent_pages=args.agent_pages,
         include_mulligan=not args.no_mulligan,
         allow_empty=args.allow_empty,
+        per_class_quota=args.per_class_quota,
+        fetch_workers=args.workers,
     )
     print(
         json.dumps(
@@ -750,6 +1117,8 @@ def main(argv: list[str] | None = None) -> int:
                 "witch_games": stats.witch_games,
                 "total_samples": stats.total_samples,
                 "witch_samples": stats.witch_samples,
+                "class_sample_counts": stats.class_sample_counts,
+                "per_class_quota": stats.per_class_quota,
                 "avg_match_rate": stats.avg_match_rate,
                 "main_moves_total": stats.main_moves_total,
                 "main_moves_matched": stats.main_moves_matched,
