@@ -60,8 +60,8 @@ SIX_PASSED_ONNX_MODELS: tuple[str, ...] = (
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 990
-    assert rules == 1288
+    assert cards == 997
+    assert rules == 1298
 
 
 def _attack_action(attacker_slot: int, target_slot: int) -> int:
@@ -129,7 +129,7 @@ def _build_main_spec(
 def test_bundle_0_to_986_byte_for_byte_unchanged_and_indices_987_to_989():
     raw = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
     cards = raw["cards"]
-    assert len(cards) == 990
+    assert len(cards) == 997
     assert len(cards) < 1024
 
     # 校验与 git HEAD 的前 987 张卡（索引 0..986）100% 字节级一致
@@ -177,7 +177,7 @@ def test_bundle_0_to_986_byte_for_byte_unchanged_and_indices_987_to_989():
 
     CardNormalizer.default.cache_clear()
     norm = CardNormalizer.default()
-    assert len(norm.known_bundle_ids) == 990
+    assert len(norm.known_bundle_ids) == 997
     assert norm.card_name_cn(CARD_WINTER_ORCHIS) == "凛冬之心·奥契丝&枷薇"
     assert norm.card_name_cn(CARD_PIYASHI) == "美丽女王·皮雅希"
     assert norm.card_name_cn(CARD_HOLY_CERBERUS) == "圣夜狱焰·凯尔贝洛斯"

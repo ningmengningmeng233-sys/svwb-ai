@@ -276,19 +276,26 @@ def _as_int(val: Any, default: int = 0) -> int:
         return default
 
 
+_VANILLA_FOLLOWER_FALLBACK_ID = 10002120
+
+
 def _normalize_card_id(
     raw_id: Any,
     class_id: int,
     meta: _BundleMeta,
     *,
     strict: bool,
+    prefer_vanilla: bool = False,
 ) -> int:
     cid = _as_int(raw_id, 0)
     if cid in meta.cards_by_id:
         return cid
-    base_id, degraded = meta.normalizer.to_base_id(cid, fallback_class_id=class_id)
-    if degraded and strict:
+    base_id, exact = meta.normalizer.to_base_id(cid, fallback_class_id=class_id)
+    if not exact and strict:
         raise UnsupportedArenaStateError(f"bundle.json 未收录卡牌 ID: {raw_id!r}")
+    if not exact and prefer_vanilla and _VANILLA_FOLLOWER_FALLBACK_ID in meta.cards_by_id:
+        # 场上未知随从改用纯零技能中立白板（10002120）承接真实面板/词条，避免错误继承异职业技能
+        return _VANILLA_FOLLOWER_FALLBACK_ID
     if base_id not in meta.cards_by_id:
         raise UnsupportedArenaStateError(f"无法归一化卡牌 ID: {raw_id!r}")
     return int(base_id)
@@ -358,11 +365,17 @@ def _map_board_entry(
 ) -> dict[str, Any]:
     card_ref = raw_bc.get("card")
     raw_cid = card_ref.get("cardId") if isinstance(card_ref, dict) else raw_bc.get("cardId")
-    cid = _normalize_card_id(raw_cid, class_id, meta, strict=strict_cards)
+    btype = str(raw_bc.get("type") or "").lower()
+    cid = _normalize_card_id(
+        raw_cid,
+        class_id,
+        meta,
+        strict=strict_cards,
+        prefer_vanilla=(btype == "follower"),
+    )
     cdef = meta.cards_by_id[cid]
 
-    btype = str(raw_bc.get("type") or "").lower()
-    if btype == "amulet" or cdef.get("card_type") != "随从":
+    if btype == "amulet" or (btype != "follower" and cdef.get("card_type") != "随从"):
         stack = _as_int(raw_bc.get("stackCount"), 0)
         is_clue = cid in meta.clue_cards
         cd_raw = raw_bc.get("countdown")
@@ -874,7 +887,11 @@ def game_state_to_live_spec(
     ]
     opp_destroyed = _extract_card_ids_from_refs(opp_raw.get("destroyedFollowers"), opp_cls, meta, strict_cards)
     opp_spent = _extract_card_ids_from_refs(opp_raw.get("publicSpent"), opp_cls, meta, strict_cards)
-    opp_revealed = list(opp_spent) + [b["card"] for b in opp_board]
+    # 仅把真实已识别的对手卡传入 revealed，避免未知新卡降级占位符污染贝叶斯对手卡组画像
+    opp_revealed = [
+        cid for cid in (list(opp_spent) + [b["card"] for b in opp_board])
+        if cid != _VANILLA_FOLLOWER_FALLBACK_ID and cid in meta.cards_by_id
+    ]
 
     def _extra_pp_state(raw_p: dict[str, Any], is_second: bool) -> tuple[bool, int]:
         if not is_second:

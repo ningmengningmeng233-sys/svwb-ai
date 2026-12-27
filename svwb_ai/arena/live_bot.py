@@ -58,13 +58,13 @@ class ArenaLiveBot:
         *,
         own_class: int | None = None,
         bridge: ArenaStateBridge | None = None,
-        time_budget_ms: int = 1100,
+        time_budget_ms: int = 2400,
         poll_wait_seconds: int = 15,
         max_polls: int = 400,
     ) -> None:
         self.client = client
         self.bridge = bridge or ArenaStateBridge(bundle_path=DEFAULT_BUNDLE_PATH)
-        self.router = router or BrainRouter()
+        self.router = router or BrainRouter(opponent_pool="rotation_s11", high_strength=True)
         self.deck_cards = [int(c) for c in deck_cards] if deck_cards else []
         self.own_class = int(own_class) if own_class is not None else None
         self.time_budget_ms = max(200, int(time_budget_ms))
@@ -304,7 +304,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--deck-id", default="u_rune_sylva_spell_s11", help="本地 DeckRegistry 卡组 ID")
     p.add_argument("--game-id", default=None, help="接管已有对局 ID（留空则自动匹配）")
     p.add_argument("--room-key", default=None, help="房间匹配密钥（留空为天梯匹配）")
-    p.add_argument("--time-budget-ms", type=int, default=1100, help="单步搜索预算毫秒数")
+    p.add_argument("--time-budget-ms", type=int, default=2400, help="单步搜索预算毫秒数（>=2000 开启竞技满血深搜）")
     p.add_argument("--dry-run", action="store_true", help="仅读取一帧并打印推荐动作，不实际提交")
     return p
 

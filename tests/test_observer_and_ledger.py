@@ -23,7 +23,7 @@ SCHEMA_JSON_PATH = REPO_ROOT / "data" / "il2cpp_schema.json"
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 990
+    assert cards == 997
     assert rules > 0
 
 

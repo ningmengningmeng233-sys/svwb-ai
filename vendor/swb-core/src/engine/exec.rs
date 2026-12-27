@@ -63,7 +63,7 @@ impl Engine {
                 let mut names: Vec<Str> = vec![];
                 for _ in 0..effect.amount.max(0) {
                     let excluded: Vec<Str> = if effect.distinct_card_names { names.clone() } else { vec![] };
-                    if let Some(s) = self.draw_filtered(dp, effect.deck_filter.as_ref(), &excluded) {
+                    if let Some(s) = self.draw_filtered(dp, effect.deck_filter.as_ref(), &excluded, effect.highest_base_cost_only) {
                         if !names.contains(&s.card_name) {
                             names.push(s.card_name.clone());
                         }

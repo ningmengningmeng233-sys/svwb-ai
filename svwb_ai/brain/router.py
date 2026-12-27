@@ -334,11 +334,19 @@ class BrainRouter:
         ace_similarity_threshold: float = 0.75,
         threads: int = 4,
         seed: int = 2026,
+        opponent_pool: str = "all",
+        high_strength: bool = False,
     ) -> None:
         ensure_bundle_loaded()
         self._norm = normalizer or CardNormalizer.default()
         self._reg = registry or DeckRegistry.default()
-        self._profiler = profiler or OpponentProfiler(registry=self._reg, normalizer=self._norm)
+        self._opponent_pool = str(opponent_pool or "all")
+        self._high_strength = bool(high_strength)
+        self._profiler = profiler or OpponentProfiler(
+            registry=self._reg,
+            normalizer=self._norm,
+            opponent_pool=self._opponent_pool,
+        )
         self._models_dir = Path(models_dir) if models_dir is not None else DEFAULT_MODELS_DIR
         self._ace_threshold = float(ace_similarity_threshold)
         self._threads = max(1, int(threads))
@@ -346,8 +354,8 @@ class BrainRouter:
 
         self._engines: dict[str, InferenceEngineLike] = dict(model_engines or {})
         self._net_servers: dict[str, swb_core.NetServer] = {}
-        self._teacher_cache: dict[tuple[str, int, int, bool], swb_core.Teacher] = {}
-        self._configured_beliefs: set[tuple[str, int, int, bool, int]] = set()
+        self._teacher_cache: dict[tuple[str, int, int, bool, bool], swb_core.Teacher] = {}
+        self._configured_beliefs: set[tuple[str, int, int, bool, bool, int]] = set()
         self._plan_cache: dict[tuple[str, bytes], tuple[float, bool, list[TurnStepAdvice]]] = {}
         self._model_file_cache: dict[str, Path | None] = {}
         self._blend_cache: dict[str, tuple[float, int]] = {}
@@ -603,38 +611,73 @@ class BrainRouter:
         beam: int,
         reply: bool,
         opp_class: int,
+        *,
+        full_depth: bool = False,
     ) -> swb_core.Teacher:
-        key = (routed_model, worlds, beam, reply)
+        use_full = bool(full_depth or self._high_strength)
+        key = (routed_model, worlds, beam, reply, use_full)
         teacher = self._teacher_cache.get(key)
         if teacher is None:
             has_net = net_server is not None
-            teacher = swb_core.Teacher(
-                worlds=worlds,
-                beam=beam,
-                per_root=2,
-                max_depth=36,
-                node_cap=10_000 if has_net else 14_000,
-                reply=reply,
-                reply_beam=4 if has_net else 6,
-                reply_depth=20 if has_net else 24,
-                reply_node_cap=2_000 if has_net else 3_000,
-                reply_firsts=3 if has_net else 5,
-                reply_per_first=1 if has_net else 2,
-                reply_cap=5 if has_net else 10,
-                lethal_budget=3_000,
-                threads=self._threads,
-                seed=self._seed,
-                mulligan_keep_cost=-1,
-            )
+            if use_full:
+                # 竞技满血模式（SV AiRENA / 高预算）：完全对齐 gates.py 黄金门禁默认深度，零 leaf_top/prior_k 截断，
+                # 并启用 mulligan_keep_cost=3 防止开局贪留高费牌导致前 4 回合空过
+                teacher = swb_core.Teacher(
+                    worlds=worlds,
+                    beam=beam,
+                    per_root=2,
+                    max_depth=40,
+                    node_cap=20_000,
+                    reply=reply,
+                    reply_beam=6,
+                    reply_depth=30,
+                    reply_node_cap=4_000,
+                    reply_firsts=6,
+                    reply_per_first=3,
+                    reply_cap=14,
+                    lethal_budget=4_000,
+                    threads=self._threads,
+                    seed=self._seed,
+                    mulligan_keep_cost=3,
+                )
+            else:
+                teacher = swb_core.Teacher(
+                    worlds=worlds,
+                    beam=beam,
+                    per_root=2,
+                    max_depth=36,
+                    node_cap=10_000 if has_net else 14_000,
+                    reply=reply,
+                    reply_beam=4 if has_net else 6,
+                    reply_depth=20 if has_net else 24,
+                    reply_node_cap=2_000 if has_net else 3_000,
+                    reply_firsts=3 if has_net else 5,
+                    reply_per_first=1 if has_net else 2,
+                    reply_cap=5 if has_net else 10,
+                    lethal_budget=3_000,
+                    threads=self._threads,
+                    seed=self._seed,
+                    mulligan_keep_cost=-1,
+                )
             if net_server is not None:
                 alpha, prior_k = self._model_net_blend(routed_model)
-                teacher.set_net(
-                    net_server,
-                    alpha=alpha,
-                    prior_k=prior_k,
-                    leaf_top=1,
-                    reply_leaf_top=1,
-                )
+                if use_full:
+                    # 保留零根节点截断 (prior_k=0) 与高叶子覆盖 (leaf_top=4/2)，避免 CPU ONNX 14s/步触碰回合计时上限
+                    teacher.set_net(
+                        net_server,
+                        alpha=alpha,
+                        prior_k=0,
+                        leaf_top=4,
+                        reply_leaf_top=2,
+                    )
+                else:
+                    teacher.set_net(
+                        net_server,
+                        alpha=alpha,
+                        prior_k=prior_k,
+                        leaf_top=1,
+                        reply_leaf_top=1,
+                    )
             self._teacher_cache[key] = teacher
 
         belief_key = (*key, int(opp_class))
@@ -845,6 +888,7 @@ class BrainRouter:
             has_net=(net_server is not None),
             is_mulligan=is_mulligan,
         )
+        use_full = bool(self._high_strength or remaining_budget >= 2000)
         teacher = self._get_teacher(
             routed_model=routed_model,
             net_server=net_server,
@@ -852,6 +896,7 @@ class BrainRouter:
             beam=beam,
             reply=use_reply,
             opp_class=opp_class,
+            full_depth=use_full,
         )
         an = teacher.analyze(game)
         best_act = int(an.get("action", legal[0]))

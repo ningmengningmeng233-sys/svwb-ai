@@ -32,18 +32,30 @@ class OpponentProfiler:
         registry: DeckRegistry | None = None,
         normalizer: CardNormalizer | None = None,
         alpha: float = 0.05,
+        opponent_pool: str = "all",
     ) -> None:
         ensure_bundle_loaded()
         self._norm = normalizer or CardNormalizer.default()
         self._reg = registry or DeckRegistry.default()
         self._alpha = float(alpha)
+        self._opponent_pool = str(opponent_pool or "all")
 
         self._specs_by_class: dict[int, list[DeckSpec]] = {}
         self._entries_by_class: dict[int, list[tuple[list[int], float, list[int], list[float]]]] = {}
         self._posteriors_by_class: dict[int, swb_core.PyArchPosterior] = {}
 
+        pool_metas = (
+            self._reg.filter_opponents(self._opponent_pool)
+            if self._opponent_pool != "all"
+            else list(self._reg.meta_archetypes())
+        )
+        all_metas = list(self._reg.meta_archetypes())
+
         for cls_id in range(1, 8):
-            specs = [m for m in self._reg.meta_archetypes() if m.class_id == cls_id]
+            specs = [m for m in pool_metas if m.class_id == cls_id]
+            if not specs:
+                # 兜底：若该职业在指定赛制池暂缺，退回全量池避免空信念
+                specs = [m for m in all_metas if m.class_id == cls_id]
             if not specs:
                 continue
             entries = [(list(s.cards), float(s.log_prior), [], []) for s in specs]

@@ -121,37 +121,54 @@ class SvAiArenaClient:
         )
         req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
 
-        self._throttle()
-        try:
-            with self._urlopen(req, timeout=self.timeout) as resp:
-                self._last_request_ts = time.monotonic()
-                raw = resp.read().decode("utf-8")
-                return json.loads(raw) if raw else None
-        except urllib.error.HTTPError as exc:
-            self._last_request_ts = time.monotonic()
-            body = ""
+        last_exc: Exception | None = None
+        retry_delays = (0.8, 1.5, 3.0, 5.0, 8.0)
+        max_attempts = len(retry_delays) + 1
+        for attempt in range(max_attempts):
+            self._throttle()
             try:
-                body = exc.read().decode("utf-8", errors="replace")[:500]
-            except Exception:
+                with self._urlopen(req, timeout=self.timeout) as resp:
+                    self._last_request_ts = time.monotonic()
+                    raw = resp.read().decode("utf-8")
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as exc:
+                self._last_request_ts = time.monotonic()
                 body = ""
-            raise ArenaApiError(
-                f"Arena API HTTP {exc.code} ({method.upper()} {path}): {body or exc.reason}",
-                status_code=int(exc.code),
-                url=url,
-                body=body,
-            ) from exc
-        except urllib.error.URLError as exc:
-            self._last_request_ts = time.monotonic()
-            raise ArenaApiError(
-                f"Arena API 网络不可达 ({method.upper()} {path}): {exc.reason}",
-                url=url,
-            ) from exc
-        except (TimeoutError, OSError, json.JSONDecodeError) as exc:
-            self._last_request_ts = time.monotonic()
-            raise ArenaApiError(
-                f"Arena API 请求失败 ({method.upper()} {path}): {exc}",
-                url=url,
-            ) from exc
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")[:500]
+                except Exception:
+                    body = ""
+                if int(exc.code) in (502, 503, 504) and attempt + 1 < max_attempts:
+                    last_exc = exc
+                    time.sleep(retry_delays[attempt])
+                    continue
+                raise ArenaApiError(
+                    f"Arena API HTTP {exc.code} ({method.upper()} {path}): {body or exc.reason}",
+                    status_code=int(exc.code),
+                    url=url,
+                    body=body,
+                ) from exc
+            except urllib.error.URLError as exc:
+                self._last_request_ts = time.monotonic()
+                if attempt + 1 < max_attempts:
+                    last_exc = exc
+                    time.sleep(retry_delays[attempt])
+                    continue
+                raise ArenaApiError(
+                    f"Arena API 网络不可达 ({method.upper()} {path}): {exc.reason}",
+                    url=url,
+                ) from exc
+            except (TimeoutError, OSError, json.JSONDecodeError) as exc:
+                self._last_request_ts = time.monotonic()
+                if not isinstance(exc, json.JSONDecodeError) and attempt + 1 < max_attempts:
+                    last_exc = exc
+                    time.sleep(retry_delays[attempt])
+                    continue
+                raise ArenaApiError(
+                    f"Arena API 请求失败 ({method.upper()} {path}): {exc}",
+                    url=url,
+                ) from exc
+        raise ArenaApiError(f"Arena API 请求重试耗尽 ({method.upper()} {path}): {last_exc}", url=url)
 
     @staticmethod
     def _expect_dict(res: Any, endpoint: str) -> dict[str, Any]:

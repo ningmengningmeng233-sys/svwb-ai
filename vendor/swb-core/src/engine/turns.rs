@@ -654,8 +654,14 @@ impl Engine {
         Self::bound_graveyard_snapshot(&gc, Some(drawn_cost))
     }
 
-    pub fn draw_filtered(&mut self, pi: i64, df: Option<&DeckFilter>, excluded: &[Str]) -> Option<BoundTargetSnapshot> {
-        let cands: Vec<usize> = self
+    pub fn draw_filtered(
+        &mut self,
+        pi: i64,
+        df: Option<&DeckFilter>,
+        excluded: &[Str],
+        highest_base_cost_only: bool,
+    ) -> Option<BoundTargetSnapshot> {
+        let mut cands: Vec<usize> = self
             .p(pi)
             .deck
             .iter()
@@ -670,6 +676,11 @@ impl Engine {
             })
             .map(|(i, _)| i)
             .collect();
+        if highest_base_cost_only && !cands.is_empty() {
+            let deck = &self.p(pi).deck;
+            let hi = cands.iter().map(|&i| deck[i].card.cost).max().unwrap();
+            cands.retain(|&i| deck[i].card.cost == hi);
+        }
         if cands.is_empty() {
             return None;
         }

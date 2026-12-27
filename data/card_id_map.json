@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "bundle_count": 990,
+  "bundle_count": 997,
   "variant_count": 2973,
   "class_fallbacks": {
     "0": 10201110,
@@ -901,12 +901,19 @@
     "11074110": "人灭三恶·兰佩吉",
     "11074120": "次元异客",
     "11102310": "丘比特的一击",
+    "11111110": "盛装精灵",
     "11114120": "美丽女王·皮雅希",
     "11131310": "幻影强袭",
     "11132120": "寒空的魔法猫头鹰",
     "11132310": "海上漫步",
     "11134120": "极夜的轨迹·桃乐丝",
     "11154120": "圣夜狱焰·凯尔贝洛斯",
+    "11164120": "白雪之翼·埃忒耳",
+    "11171110": "庆典小狗狗",
+    "11172110": "冰块人偶师",
+    "11172120": "奉献·贾丝珀",
+    "11172310": "人偶增产",
+    "11173110": "欢愉接续者·拉姿莉",
     "11174110": "凛冬之心·奥契丝&枷薇",
     "90001110": "哥布林",
     "90001210": "神域的物证",
@@ -21219,6 +21226,25 @@
       "keywords": [],
       "support_level": "unsupported"
     },
+    "11111110": {
+      "card_id": 11111110,
+      "name": "盛装精灵",
+      "cost": 2,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
     "11114120": {
       "card_id": 11114120,
       "name": "美丽女王·皮雅希",
@@ -21327,6 +21353,119 @@
       "keywords": [
         "入场曲",
         "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11164120": {
+      "card_id": 11164120,
+      "name": "白雪之翼·埃忒耳",
+      "cost": 3,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "守护",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11171110": {
+      "card_id": 11171110,
+      "name": "庆典小狗狗",
+      "cost": 1,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "守护"
+      ],
+      "support_level": "unsupported"
+    },
+    "11172110": {
+      "card_id": 11172110,
+      "name": "冰块人偶师",
+      "cost": 4,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "灵气",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11172120": {
+      "card_id": 11172120,
+      "name": "奉献·贾丝珀",
+      "cost": 2,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "超进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11172310": {
+      "card_id": 11172310,
+      "name": "人偶增产",
+      "cost": 2,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11173110": {
+      "card_id": 11173110,
+      "name": "欢愉接续者·拉姿莉",
+      "cost": 2,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "守护",
+        "爆能强化"
       ],
       "support_level": "unsupported"
     },
