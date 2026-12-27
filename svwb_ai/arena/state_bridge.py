@@ -277,6 +277,41 @@ def _as_int(val: Any, default: int = 0) -> int:
 
 
 _VANILLA_FOLLOWER_FALLBACK_ID = 10002120
+_VANILLA_AMULET_FALLBACK_ID = 10911210
+
+
+def _record_unknown_card(
+    unknown_sink: dict[int, dict[str, Any]] | None,
+    raw_cid: int,
+    *,
+    zone: str,
+    class_id: int,
+    fallback_id: int,
+    raw_obj: dict[str, Any] | None = None,
+) -> None:
+    if unknown_sink is None or raw_cid <= 0:
+        return
+    entry = unknown_sink.get(raw_cid)
+    if entry is None:
+        card_ref = (raw_obj or {}).get("card") if isinstance(raw_obj, dict) else None
+        name = ""
+        if isinstance(card_ref, dict):
+            name = str(card_ref.get("name") or "")
+        elif isinstance(raw_obj, dict):
+            name = str(raw_obj.get("name") or "")
+        entry = {
+            "card_id": int(raw_cid),
+            "name": name,
+            "class_id": int(class_id),
+            "zone": zone,
+            "fallback_id": int(fallback_id),
+            "cost": (raw_obj or {}).get("cost") if isinstance(raw_obj, dict) else None,
+            "attack": (raw_obj or {}).get("attack") if isinstance(raw_obj, dict) else None,
+            "defense": (raw_obj or {}).get("defense") if isinstance(raw_obj, dict) else None,
+            "count": 0,
+        }
+        unknown_sink[raw_cid] = entry
+    entry["count"] = int(entry.get("count", 0)) + 1
 
 
 def _normalize_card_id(
@@ -286,6 +321,10 @@ def _normalize_card_id(
     *,
     strict: bool,
     prefer_vanilla: bool = False,
+    prefer_amulet_vanilla: bool = False,
+    unknown_sink: dict[int, dict[str, Any]] | None = None,
+    zone: str = "other",
+    raw_obj: dict[str, Any] | None = None,
 ) -> int:
     cid = _as_int(raw_id, 0)
     if cid in meta.cards_by_id:
@@ -293,9 +332,36 @@ def _normalize_card_id(
     base_id, exact = meta.normalizer.to_base_id(cid, fallback_class_id=class_id)
     if not exact and strict:
         raise UnsupportedArenaStateError(f"bundle.json 未收录卡牌 ID: {raw_id!r}")
-    if not exact and prefer_vanilla and _VANILLA_FOLLOWER_FALLBACK_ID in meta.cards_by_id:
-        # 场上未知随从改用纯零技能中立白板（10002120）承接真实面板/词条，避免错误继承异职业技能
-        return _VANILLA_FOLLOWER_FALLBACK_ID
+    if not exact:
+        if prefer_amulet_vanilla and _VANILLA_AMULET_FALLBACK_ID in meta.cards_by_id:
+            _record_unknown_card(
+                unknown_sink,
+                cid,
+                zone=zone,
+                class_id=class_id,
+                fallback_id=_VANILLA_AMULET_FALLBACK_ID,
+                raw_obj=raw_obj,
+            )
+            return _VANILLA_AMULET_FALLBACK_ID
+        if prefer_vanilla and _VANILLA_FOLLOWER_FALLBACK_ID in meta.cards_by_id:
+            # 场上/手牌未知随从改用纯零技能中立白板（10002120）承接真实面板/词条，避免错误继承异职业技能
+            _record_unknown_card(
+                unknown_sink,
+                cid,
+                zone=zone,
+                class_id=class_id,
+                fallback_id=_VANILLA_FOLLOWER_FALLBACK_ID,
+                raw_obj=raw_obj,
+            )
+            return _VANILLA_FOLLOWER_FALLBACK_ID
+        _record_unknown_card(
+            unknown_sink,
+            cid,
+            zone=zone,
+            class_id=class_id,
+            fallback_id=int(base_id),
+            raw_obj=raw_obj,
+        )
     if base_id not in meta.cards_by_id:
         raise UnsupportedArenaStateError(f"无法归一化卡牌 ID: {raw_id!r}")
     return int(base_id)
@@ -362,6 +428,7 @@ def _map_board_entry(
     meta: _BundleMeta,
     *,
     strict_cards: bool,
+    unknown_sink: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     card_ref = raw_bc.get("card")
     raw_cid = card_ref.get("cardId") if isinstance(card_ref, dict) else raw_bc.get("cardId")
@@ -372,6 +439,10 @@ def _map_board_entry(
         meta,
         strict=strict_cards,
         prefer_vanilla=(btype == "follower"),
+        prefer_amulet_vanilla=(btype == "amulet"),
+        unknown_sink=unknown_sink,
+        zone=f"board_{btype or 'unit'}",
+        raw_obj=raw_bc,
     )
     cdef = meta.cards_by_id[cid]
 
@@ -771,6 +842,7 @@ def game_state_to_live_spec(
     strict_cards: bool = False,
     seed: int = 0,
     bundle_path: Path = DEFAULT_BUNDLE_PATH,
+    unknown_sink: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """将实时对战 `GameStateResponse` (`BattleStateDto`) 映射为 `swb_core.live_build` JSON（严格隐藏对手暗牌）。"""
     meta = _get_bundle_meta(str(Path(bundle_path).resolve()))
@@ -824,7 +896,23 @@ def game_state_to_live_spec(
             continue
         cref = hc.get("card")
         raw_cid = cref.get("cardId") if isinstance(cref, dict) else hc.get("cardId")
-        cid = _normalize_card_id(raw_cid, own_cls, meta, strict=strict_cards)
+        htype = str(
+            (cref.get("type") if isinstance(cref, dict) else None)
+            or hc.get("type")
+            or hc.get("cardType")
+            or ""
+        ).lower()
+        cid = _normalize_card_id(
+            raw_cid,
+            own_cls,
+            meta,
+            strict=strict_cards,
+            prefer_vanilla=(htype == "follower"),
+            prefer_amulet_vanilla=(htype == "amulet"),
+            unknown_sink=unknown_sink,
+            zone="own_hand",
+            raw_obj=hc,
+        )
         boosts = max(0, _as_int(hc.get("boosts"), 0))
         info: dict[str, Any] = {
             "spellboost": boosts,
@@ -855,7 +943,7 @@ def game_state_to_live_spec(
         else _extract_card_ids_from_refs(me_raw.get("initialDeck"), own_cls, meta, strict_cards)
     )
     me_board = [
-        _map_board_entry(bc, own_cls, meta, strict_cards=strict_cards)
+        _map_board_entry(bc, own_cls, meta, strict_cards=strict_cards, unknown_sink=unknown_sink)
         for bc in (me_raw.get("board") or [])[:5]
         if isinstance(bc, dict)
     ]
@@ -881,16 +969,39 @@ def game_state_to_live_spec(
     opp_hand_hidden = max(0, opp_total_hand - len(opp_pub_hand))
 
     opp_board = [
-        _map_board_entry(bc, opp_cls, meta, strict_cards=strict_cards)
+        _map_board_entry(bc, opp_cls, meta, strict_cards=strict_cards, unknown_sink=unknown_sink)
         for bc in (opp_raw.get("board") or [])[:5]
         if isinstance(bc, dict)
     ]
     opp_destroyed = _extract_card_ids_from_refs(opp_raw.get("destroyedFollowers"), opp_cls, meta, strict_cards)
     opp_spent = _extract_card_ids_from_refs(opp_raw.get("publicSpent"), opp_cls, meta, strict_cards)
     # 仅把真实已识别的对手卡传入 revealed，避免未知新卡降级占位符污染贝叶斯对手卡组画像
+    _raw_opp_known: set[int] = set()
+    for _src in (opp_raw.get("publicSpent"), opp_raw.get("board"), opp_raw.get("destroyedFollowers")):
+        for _item in _src or []:
+            if isinstance(_item, dict):
+                _cr = _item.get("card")
+                _rc = _as_int(_cr.get("cardId") if isinstance(_cr, dict) else _item.get("cardId"), 0)
+            else:
+                _rc = _as_int(_item, 0)
+            if _rc in meta.cards_by_id:
+                _raw_opp_known.add(_rc)
+            elif _rc > 0:
+                _base_known, _ex_known = meta.normalizer.to_base_id(_rc, fallback_class_id=opp_cls)
+                if _ex_known and _base_known in meta.cards_by_id:
+                    _raw_opp_known.add(int(_base_known))
+                else:
+                    _record_unknown_card(
+                        unknown_sink,
+                        _rc,
+                        zone="opp_public",
+                        class_id=opp_cls,
+                        fallback_id=int(_base_known),
+                        raw_obj=_item if isinstance(_item, dict) else None,
+                    )
     opp_revealed = [
         cid for cid in (list(opp_spent) + [b["card"] for b in opp_board])
-        if cid != _VANILLA_FOLLOWER_FALLBACK_ID and cid in meta.cards_by_id
+        if cid in _raw_opp_known and cid not in (_VANILLA_FOLLOWER_FALLBACK_ID, _VANILLA_AMULET_FALLBACK_ID)
     ]
 
     def _extra_pp_state(raw_p: dict[str, Any], is_second: bool) -> tuple[bool, int]:
@@ -1858,12 +1969,16 @@ class ArenaStateBridge:
         *,
         bundle_path: Path = DEFAULT_BUNDLE_PATH,
         card_name_lookup: dict[str, int] | None = None,
+        unknown_log_path: Path | str | None = None,
     ) -> None:
         self.bundle_path = Path(bundle_path).resolve()
         self._meta = _get_bundle_meta(str(self.bundle_path))
         self.card_name_lookup: dict[str, int] = dict(self._meta.cn_name_to_id)
         if card_name_lookup:
             self.card_name_lookup.update(card_name_lookup)
+        self.unknown_cards_seen: dict[int, dict[str, Any]] = {}
+        self._unknown_log_path: Path | None = Path(unknown_log_path) if unknown_log_path else None
+        self._logged_unknown_ids: set[int] = set()
 
     @property
     def bundle_cards(self) -> dict[int, dict[str, Any]]:
@@ -1922,7 +2037,16 @@ class ArenaStateBridge:
             strict_cards=strict_cards,
             seed=seed,
             bundle_path=self.bundle_path,
+            unknown_sink=self.unknown_cards_seen,
         )
+        if self._unknown_log_path is not None:
+            new_ids = [cid for cid in self.unknown_cards_seen if cid not in self._logged_unknown_ids]
+            if new_ids:
+                self._unknown_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._unknown_log_path.open("a", encoding="utf-8") as fh:
+                    for cid in new_ids:
+                        fh.write(json.dumps(self.unknown_cards_seen[cid], ensure_ascii=False) + "\n")
+                        self._logged_unknown_ids.add(cid)
         game = swb_core.live_build(json.dumps(spec, ensure_ascii=False))
         return game, spec
 

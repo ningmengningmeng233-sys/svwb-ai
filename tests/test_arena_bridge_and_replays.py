@@ -1153,3 +1153,96 @@ def test_harvest_per_class_quota_balanced_selection(tmp_path):
             out_path=tmp_path / "bad.npz",
             per_class_quota=0,
         )
+
+
+def test_unknown_card_three_layer_defense_and_telemetry(tmp_path):
+    """验证未知随从/未知护符/我方未知手牌的零技能精准降级、opp_revealed 防污染与未知卡自动采集日志。"""
+    reg = DeckRegistry.default()
+    witch_deck = list(reg.ace_decks()["r_witch_chimera2005_s11"].cards)
+    log_path = tmp_path / "unknown_seen.jsonl"
+    bridge = ArenaStateBridge(bundle_path=BUNDLE_PATH, unknown_log_path=log_path)
+
+    state_resp = {
+        "gameId": "unk-test-1",
+        "seq": 5,
+        "status": "playing",
+        "phase": "playing",
+        "yourSeat": 0,
+        "isYourTurn": True,
+        "battle": {
+            "totalTurns": 4,
+            "first": {
+                "life": 18,
+                "maxLife": 20,
+                "pp": 4,
+                "maxPp": 4,
+                "ep": 2,
+                "sep": 2,
+                "turnCount": 2,
+                "deckCount": 32,
+                "hand": [
+                    {"cardId": 99991110, "name": "神秘新随从", "type": "follower", "cost": 3},
+                    {"cardId": 99992210, "name": "神秘新护符", "type": "amulet", "cost": 2},
+                ],
+                "board": [],
+                "destroyedFollowers": [],
+                "publicSpent": [],
+                "crests": [],
+            },
+            "second": {
+                "life": 19,
+                "maxLife": 20,
+                "pp": 3,
+                "maxPp": 3,
+                "ep": 2,
+                "sep": 2,
+                "turnCount": 2,
+                "handCount": 4,
+                "deckCount": 32,
+                "board": [
+                    {
+                        "cardId": 99993110,
+                        "name": "敌方未知守护随从",
+                        "type": "follower",
+                        "attack": 4,
+                        "defense": 5,
+                        "maxDefense": 5,
+                        "keywords": 1,
+                    },
+                    {
+                        "cardId": 99994210,
+                        "name": "敌方未知倒数护符",
+                        "type": "amulet",
+                        "countdown": 2,
+                    },
+                ],
+                "destroyedFollowers": [],
+                "publicSpent": [{"cardId": 99995310, "name": "敌方未知法术"}, {"cardId": 10031210}],
+                "crests": [],
+            },
+        },
+        "legalActions": [{"actionType": "end_turn"}],
+    }
+
+    game, spec = bridge.game_state_to_game(
+        state_resp,
+        own_deck_cards=witch_deck,
+        own_class=3,
+        opp_class=3,
+        strict_cards=False,
+    )
+    assert game is not None
+    assert spec["me"]["hand"] == [10002120, 10911210]
+    assert spec["me"]["hand_info"][0]["cost"] == 3
+    assert spec["me"]["hand_info"][1]["cost"] == 2
+    assert spec["opp"]["board"][0]["kind"] == "unit"
+    assert spec["opp"]["board"][0]["card"] == 10002120
+    assert spec["opp"]["board"][0]["atk"] == 4 and spec["opp"]["board"][0]["hp"] == 5
+    assert "守护" in spec["opp"]["board"][0]["kw"]
+    assert spec["opp"]["board"][1]["kind"] == "amulet"
+    assert spec["opp"]["board"][1]["card"] == 10911210
+    assert spec["opp"]["board"][1]["countdown"] == 2
+    assert spec["opp"]["revealed"] == [10031210]
+    assert {99991110, 99992210, 99993110, 99994210, 99995310}.issubset(bridge.unknown_cards_seen.keys())
+    lines = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert {int(r["card_id"]) for r in lines} >= {99991110, 99992210, 99993110, 99994210, 99995310}

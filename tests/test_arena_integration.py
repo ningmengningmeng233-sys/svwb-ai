@@ -569,6 +569,9 @@ def test_all_14_ace_decks_valid_and_pool_isolated():
         "r_nightmare_cerb_s11",
         "u_forest_aggro_s11",
         "u_nightmare_aggro_s11",
+        # 997卡解锁 SV AiRENA 排行榜 Top-2 完整构筑
+        "r_witch_chimera2005_s11",
+        "r_portal_af1950_s11",
     }
     assert set(aces.keys()) == expected_ids
     for did, spec in aces.items():
