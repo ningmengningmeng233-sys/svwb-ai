@@ -38,7 +38,7 @@ class SvAiArenaClient:
         *,
         api_key: str | None = None,
         agent_index: int | None = None,
-        timeout: float = 20.0,
+        timeout: float = 40.0,
         min_interval_sec: float = 0.2,
         user_agent: str = "svwb-ai/1.0",
         urlopen_fn: Callable[..., Any] | None = None,
@@ -79,7 +79,13 @@ class SvAiArenaClient:
                 url = f"{url}?{urllib.parse.urlencode(filtered)}"
         return url
 
-    def _build_headers(self, *, require_auth: bool = False, has_body: bool = False) -> dict[str, str]:
+    def _build_headers(
+        self,
+        *,
+        require_auth: bool = False,
+        has_body: bool = False,
+        include_agent_index: bool = True,
+    ) -> dict[str, str]:
         headers = {
             "Accept": "application/json",
             "User-Agent": self.user_agent,
@@ -90,7 +96,7 @@ class SvAiArenaClient:
             headers["X-Api-Key"] = self._api_key
         elif require_auth:
             raise ArenaApiError("调用该 Arena 接口需要提供 api_key（X-Api-Key）")
-        if self.agent_index is not None:
+        if include_agent_index and self.agent_index is not None:
             headers["X-Agent-Index"] = str(int(self.agent_index))
         return headers
 
@@ -102,12 +108,17 @@ class SvAiArenaClient:
         query: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
         require_auth: bool = False,
+        include_agent_index: bool = True,
     ) -> Any:
         """发送 JSON 请求并返回解析后的响应体，对 HTTP/网络异常统一包装。"""
         url = self._build_url(path, query=query)
         has_body = payload is not None
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if has_body else None
-        headers = self._build_headers(require_auth=require_auth, has_body=has_body)
+        headers = self._build_headers(
+            require_auth=require_auth,
+            has_body=has_body,
+            include_agent_index=include_agent_index,
+        )
         req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
 
         self._throttle()
@@ -211,24 +222,24 @@ class SvAiArenaClient:
 
     def list_decks(self) -> list[dict[str, Any]]:
         """列出用户已保存的卡组 (`GET /api/deck/user-key`)。"""
-        res = self.request_json("GET", "/api/deck/user-key", require_auth=True)
+        res = self.request_json("GET", "/api/deck/user-key", require_auth=True, include_agent_index=False)
         return [self._expect_dict(item, "GET /api/deck/user-key[]") for item in self._expect_list(res, "GET /api/deck/user-key")]
 
     def save_deck(self, name: str, card_ids: list[int]) -> dict[str, Any]:
         """保存或更新 40 张卡组 (`POST /api/deck/user-key`)。"""
         payload = {"name": str(name), "cardIds": [int(c) for c in card_ids]}
-        res = self.request_json("POST", "/api/deck/user-key", payload=payload, require_auth=True)
+        res = self.request_json("POST", "/api/deck/user-key", payload=payload, require_auth=True, include_agent_index=False)
         return self._expect_dict(res, "POST /api/deck/user-key")
 
     def list_agents(self) -> list[dict[str, Any]]:
         """列出当前用户密钥下的全部 Agent (`GET /api/agent/user-key`)。"""
-        res = self.request_json("GET", "/api/agent/user-key", require_auth=True)
+        res = self.request_json("GET", "/api/agent/user-key", require_auth=True, include_agent_index=False)
         return [self._expect_dict(item, "GET /api/agent/user-key[]") for item in self._expect_list(res, "GET /api/agent/user-key")]
 
     def create_agent(self, name: str, saved_deck_id: str) -> dict[str, Any]:
         """创建并绑定卡组的新 Agent (`POST /api/agent/user-key`)。"""
         payload = {"name": str(name), "savedDeckId": str(saved_deck_id)}
-        res = self.request_json("POST", "/api/agent/user-key", payload=payload, require_auth=True)
+        res = self.request_json("POST", "/api/agent/user-key", payload=payload, require_auth=True, include_agent_index=False)
         return self._expect_dict(res, "POST /api/agent/user-key")
 
     def join_game(
@@ -257,10 +268,11 @@ class SvAiArenaClient:
     ) -> dict[str, Any]:
         """轮询对局状态与合法动作列表 (`GET /api/games/{gameId}/state`)。"""
         safe_id = urllib.parse.quote(str(game_id), safe="")
+        wait_s = wait_seconds if after_seq is not None else None
         res = self.request_json(
             "GET",
             f"/api/games/{safe_id}/state",
-            query={"afterSeq": after_seq, "waitSeconds": wait_seconds},
+            query={"afterSeq": after_seq, "waitSeconds": wait_s},
             require_auth=True,
         )
         return self._expect_dict(res, "GET /api/games/{gameId}/state")

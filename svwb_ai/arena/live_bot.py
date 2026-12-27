@@ -19,15 +19,16 @@ from svwb_ai.brain.router import BrainDecision, BrainRouter
 from svwb_ai.decks.registry import DeckRegistry
 
 _LOGGER = logging.getLogger(__name__)
-_SAFE_POLL_PATH_RE = re.compile(r"^/?api/[A-Za-z0-9_./-]+$")
+_SAFE_POLL_PATH_RE = re.compile(r"^/?(?:api/)?(?:matchmaking/[A-Za-z0-9_.-]+|join-game)$")
 
 
 def _validate_poll_path(raw_poll_path: str) -> str:
-    """校验服务端返回的 `pollPath` 仅允许 `/api/...` 安全相对路径，阻断路径穿越与外部跳转。"""
-    cleaned = raw_poll_path.strip()
+    """校验服务端返回的 `pollPath` 仅允许安全的匹配/加入相对路径，自动补齐 `/api/` 前缀。"""
+    cleaned = raw_poll_path.strip().split("?", 1)[0]
     if ".." in cleaned or "//" in cleaned or not _SAFE_POLL_PATH_RE.match(cleaned):
         raise ArenaApiError(f"拒绝不安全的匹配轮询路径 pollPath: {raw_poll_path!r}")
-    return cleaned if cleaned.startswith("/") else f"/{cleaned}"
+    norm = cleaned if cleaned.startswith("/") else f"/{cleaned}"
+    return norm if norm.startswith("/api/") else f"/api{norm}"
 
 
 @dataclass
@@ -184,7 +185,7 @@ class ArenaLiveBot:
             state = self.client.get_game_state(
                 gid,
                 after_seq=after_seq,
-                wait_seconds=self.poll_wait_seconds,
+                wait_seconds=(self.poll_wait_seconds if after_seq is not None else None),
             )
             last_state = state
             status = str(state.get("status") or "")
@@ -227,6 +228,39 @@ class ArenaLiveBot:
                     _LOGGER.info("动作提交遇到 409 seq 并发推进 (seq=%d)，刷新状态重试", seq)
                     after_seq = None
                     continue
+                # 400 invalid_choices: 优先原动作去/补 choices 原位重试，绝不直接 end_turn 弃掉整回合
+                if exc.status_code == 400 and "invalid_choices" in str(exc):
+                    retry_candidates: list[dict[str, Any]] = []
+                    if submit_req.get("choices"):
+                        r0 = dict(submit_req)
+                        r0.pop("choices", None)
+                        retry_candidates.append(r0)
+                        if len(submit_req["choices"]) > 1:
+                            r1 = dict(submit_req)
+                            r1["choices"] = [submit_req["choices"][0]]
+                            retry_candidates.append(r1)
+                    else:
+                        for c_try in ([0], [0, 0]):
+                            r_try = dict(submit_req)
+                            r_try["choices"] = c_try
+                            retry_candidates.append(r_try)
+                    recovered = False
+                    for cand_req in retry_candidates:
+                        try:
+                            self._submit_request_dict(gid, cand_req)
+                            actions_submitted += 1
+                            after_seq = seq
+                            recovered = True
+                            break
+                        except ArenaApiError as exc2:
+                            if exc2.status_code == 409:
+                                after_seq = None
+                                recovered = True
+                                break
+                            if exc2.status_code != 400:
+                                raise
+                    if recovered:
+                        continue
                 raise
 
         if not terminated_cleanly:

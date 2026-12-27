@@ -1641,7 +1641,9 @@ def _extract_subchoice_indices(
             return chosen_indices, fusion_target_slot
         return [_as_int(legal_first_choices[0])], fusion_target_slot
 
-    return (chosen_indices if chosen_indices else None), fusion_target_slot
+    # SV AiRENA 规范：候选为 0~1 项时服务端自动决定且 legalActions[].choices 为 null，
+    # 此时若透传本地模拟器的冗余 [0] 会触发 400 invalid_choices，必须省略 choices。
+    return None, fusion_target_slot
 
 
 def map_swb_action_to_arena_submit(
