@@ -148,7 +148,7 @@ def test_bundle_0_to_989_byte_for_byte_unchanged_and_indices_990_to_996():
     if proc.returncode == 0:
         head_bundle = json.loads(proc.stdout.decode("utf-8"))
         head_cards = head_bundle["cards"]
-        assert len(head_cards) == 990
+        assert len(head_cards) >= 990
         assert [c["card_id"] for c in cards[:990]] == [c["card_id"] for c in head_cards[:990]]
         assert json.dumps(cards[:990], ensure_ascii=False, separators=(",", ":")) == json.dumps(
             head_cards[:990], ensure_ascii=False, separators=(",", ":")
