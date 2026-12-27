@@ -27,7 +27,7 @@ pub struct ThreadPool;
 use crate::env::*;
 use crate::state::Phase;
 
-use super::determinize::{determinize, Belief};
+use super::determinize::{determinize_counted, Belief};
 use super::eval::{terminal_value, Evaluator};
 use super::plan::{find_lethal, legal, plan_many, PlanCfg, Stats};
 use super::rng::Rng;
@@ -100,6 +100,10 @@ pub struct Analysis {
     pub line: Vec<u16>,
     /// Every world has a proven lethal for the chosen line.
     pub all_lethal: bool,
+    /// Number of determinized worlds that fell back to `Belief::Oracle`.
+    pub belief_fallbacks: u64,
+    /// True when every determinized world produced an empty action-value map.
+    pub degraded: bool,
 }
 
 /// Replays the tail of the last chosen line while the game stays
@@ -229,8 +233,10 @@ fn analyze_mulligan(
     let seeds: Vec<u64> = (0..worlds).map(|_| seeder.next_u64()).collect();
     let mut children: Vec<(u16, Env)> = Vec::with_capacity(worlds * acts.len());
     let mut errors = 0u64;
+    let mut belief_fallbacks = 0u64;
     for &s in &seeds {
-        let world = determinize(env, me, belief, &mut Rng::new(s));
+        let (world, fb) = determinize_counted(env, me, belief, &mut Rng::new(s));
+        belief_fallbacks += u64::from(fb);
         for &a in acts {
             let mut child = world.clone();
             if child.step(a as usize).is_err() {
@@ -305,6 +311,8 @@ fn analyze_mulligan(
         trivial: false,
         line: vec![action],
         all_lethal: false,
+        belief_fallbacks,
+        degraded: children.is_empty() && !acts.is_empty(),
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -350,9 +358,14 @@ fn par_map<T: Sync, R: Send>(items: &[T], _pool: Option<&ThreadPool>, f: impl Fn
 /// All worlds advance together: one lockstep beam search over every world,
 /// then one lockstep batch of opponent-reply searches over every candidate
 /// leaf of every world. Each beam level is a single evaluator call.
-fn worlds_values(root: &Env, me: i64, cfg: &TeacherCfg, belief: &Belief, ev: &dyn Evaluator, seeds: &[u64], forbidden: &HashSet<u64>, stats: &mut Stats) -> Vec<WorldResult> {
+fn worlds_values(root: &Env, me: i64, cfg: &TeacherCfg, belief: &Belief, ev: &dyn Evaluator, seeds: &[u64], forbidden: &HashSet<u64>, stats: &mut Stats, belief_fallbacks: &mut u64) -> Vec<WorldResult> {
     let win = ev.win_value();
-    let worlds: Vec<Env> = seeds.iter().map(|&s| determinize(root, me, belief, &mut Rng::new(s))).collect();
+    let mut worlds: Vec<Env> = Vec::with_capacity(seeds.len());
+    for &s in seeds {
+        let (w, fb) = determinize_counted(root, me, belief, &mut Rng::new(s));
+        *belief_fallbacks += u64::from(fb);
+        worlds.push(w);
+    }
     let pool = cfg.pool.as_deref();
     let burst = cfg.burst.as_deref();
     let lethal: Vec<(Option<Vec<u16>>, Stats)> = par_map(&worlds, pool, |w| {
@@ -531,39 +544,15 @@ pub fn analyze_with(env: &mut Env, cfg: &TeacherCfg, belief: &Belief, ev: &dyn E
     let seeds: Vec<u64> = (0..worlds).map(|_| seeder.next_u64()).collect();
     let root: &Env = env;
     let mut stats = Stats::default();
-    let results = worlds_values(root, me, cfg, belief, ev, &seeds, visited, &mut stats);
+    let mut belief_fallbacks = 0u64;
+    let results = worlds_values(root, me, cfg, belief, ev, &seeds, visited, &mut stats, &mut belief_fallbacks);
     out.stats = stats;
-    // Mean over all worlds. An action a world did not value counts as that
-    // world's worst value; when every world is a proven lethal, as a loss, so
-    // the most widely proven lethal first action wins.
-    let all_lethal = results.iter().all(|r| r.lethal);
-    let win = ev.win_value();
-    let mut sum: HashMap<u16, (f32, usize)> = HashMap::new();
-    for r in &results {
-        let floor = if all_lethal { -win } else { r.q.values().cloned().fold(f32::INFINITY, f32::min) };
-        for &a in &acts {
-            let v = *r.q.get(&a).unwrap_or(&floor);
-            let e = sum.entry(a).or_insert((0.0, 0));
-            e.0 += v;
-            e.1 += 1;
-        }
-        out.lethal_worlds += r.lethal as usize;
-    }
-    out.all_lethal = all_lethal && !results.is_empty();
-    // Actions every world pruned (they return to a visited position) only
-    // count if nothing else is left.
-    let seen_any: HashSet<u16> = results.iter().flat_map(|r| r.q.keys().cloned()).collect();
-    let mut q: Vec<(u16, f32)> = acts
-        .iter()
-        .filter(|a| seen_any.is_empty() || seen_any.contains(a))
-        .map(|a| (*a, sum.get(a).map_or(f32::NEG_INFINITY, |(s, n)| s / *n as f32)))
-        .collect();
-    q.sort_by_key(|(a, _)| *a);
-    let best = q.iter().cloned().fold(None, |m: Option<(u16, f32)>, x| match m {
-        Some(b) if b.1 >= x.1 => Some(b),
-        _ => Some(x),
-    });
-    out.action = best.map_or(acts[0], |b| b.0);
+    out.belief_fallbacks = belief_fallbacks;
+    let (q, action, lethal_worlds, all_lethal, degraded) = aggregate_world_q(&results, &acts, ev.win_value());
+    out.lethal_worlds = lethal_worlds;
+    out.all_lethal = all_lethal;
+    out.degraded = degraded;
+    out.action = action;
     out.q = q;
     out.worlds = worlds;
     out.line = consensus_line(&results, out.action);
@@ -576,4 +565,240 @@ pub fn analyze_with(env: &mut Env, cfg: &TeacherCfg, belief: &Belief, ev: &dyn E
         out.micros = 0;
     }
     out
+}
+
+fn aggregate_world_q(results: &[WorldResult], acts: &[u16], win: f32) -> (Vec<(u16, f32)>, u16, usize, bool, bool) {
+    // Mean over all non-empty worlds. An action a world did not value counts as
+    // that world's worst value; when every world has a proven lethal, as a loss,
+    // so the most widely proven lethal first action wins. Empty `q` worlds are
+    // skipped so they never pollute the floor with `+inf`.
+    let every_world_has_lethal = !results.is_empty() && results.iter().all(|r| r.lethal);
+    let mut valid_worlds = 0usize;
+    let mut sum: HashMap<u16, (f32, usize)> = HashMap::new();
+    for r in results {
+        if !every_world_has_lethal && r.q.is_empty() {
+            continue;
+        }
+        let floor = if every_world_has_lethal {
+            -win
+        } else {
+            r.q.values().copied().filter(|v| v.is_finite()).fold(f32::INFINITY, f32::min)
+        };
+        if !floor.is_finite() {
+            continue;
+        }
+        valid_worlds += 1;
+        for &a in acts {
+            let raw_v = *r.q.get(&a).unwrap_or(&floor);
+            let v = if raw_v.is_finite() { raw_v } else { floor };
+            let e = sum.entry(a).or_insert((0.0, 0));
+            e.0 += v;
+            e.1 += 1;
+        }
+    }
+    if valid_worlds == 0 {
+        let q: Vec<(u16, f32)> = acts.iter().map(|&a| (a, 0.0)).collect();
+        let fallback_action = acts
+            .iter()
+            .copied()
+            .find(|&a| a != END_TURN as u16)
+            .unwrap_or_else(|| acts.first().copied().unwrap_or(END_TURN as u16));
+        return (q, fallback_action, 0, false, true);
+    }
+    // Actions every valid world pruned (they return to a visited position) only
+    // count if nothing else is left.
+    let seen_any: HashSet<u16> = results.iter().flat_map(|r| r.q.keys().copied()).collect();
+    let mut q: Vec<(u16, f32)> = acts
+        .iter()
+        .filter(|a| seen_any.is_empty() || seen_any.contains(a))
+        .map(|a| {
+            let mean = sum
+                .get(a)
+                .filter(|(_, n)| *n > 0)
+                .map_or(0.0, |(s, n)| s / *n as f32);
+            (*a, mean)
+        })
+        .collect();
+    q.sort_by_key(|(a, _)| *a);
+    let best = q.iter().cloned().fold(None, |m: Option<(u16, f32)>, x| match m {
+        Some(b) if b.1 >= x.1 => Some(b),
+        _ => Some(x),
+    });
+    let action = best.map_or(acts[0], |b| b.0);
+    // Count lethal worlds strictly for the chosen first action: each world must
+    // prove lethal AND value `action` at win (>= win - 1e-3). Incompatible lethal
+    // first actions across worlds must never report `all_lethal = true`.
+    let lethal_worlds = results
+        .iter()
+        .filter(|r| {
+            r.lethal
+                && r.q
+                    .get(&action)
+                    .is_some_and(|&v| v.is_finite() && v >= win - 1e-3)
+        })
+        .count();
+    let all_lethal = !results.is_empty() && lethal_worlds == results.len();
+    (q, action, lethal_worlds, all_lethal, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::load_bundle;
+    use crate::env::deck_from_ids;
+    use crate::search::determinize::{ArchEntry, ArchPosterior};
+    use crate::search::eval::{Heuristic, Weights};
+
+    #[test]
+    fn empty_world_q_does_not_pollute_with_infinity_or_force_end_turn() {
+        let acts = vec![END_TURN as u16, 1u16, 2u16];
+        let empty_world = WorldResult {
+            q: HashMap::new(),
+            lethal: false,
+            lines: HashMap::new(),
+        };
+        let mut good_q = HashMap::new();
+        good_q.insert(END_TURN as u16, -0.2);
+        good_q.insert(1u16, 0.1);
+        good_q.insert(2u16, 0.45);
+        let good_world = WorldResult {
+            q: good_q,
+            lethal: false,
+            lines: HashMap::new(),
+        };
+
+        let (q, best_act, lethal_w, all_lethal, degraded) =
+            aggregate_world_q(&[empty_world, good_world], &acts, 1.0);
+        assert!(!degraded);
+        assert!(!all_lethal);
+        assert_eq!(lethal_w, 0);
+        assert_eq!(best_act, 2u16, "empty world must not poison q to +inf and pick END_TURN");
+        for &(_, v) in &q {
+            assert!(v.is_finite(), "aggregated q must stay finite, got {v}");
+        }
+        let q_map: HashMap<u16, f32> = q.into_iter().collect();
+        assert!((q_map[&2u16] - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn all_empty_worlds_marks_degraded_with_finite_q() {
+        let acts = vec![END_TURN as u16, 3u16];
+        let empty1 = WorldResult { q: HashMap::new(), lethal: false, lines: HashMap::new() };
+        let empty2 = WorldResult { q: HashMap::new(), lethal: false, lines: HashMap::new() };
+        let (q, best_act, _, all_lethal, degraded) =
+            aggregate_world_q(&[empty1, empty2], &acts, 1.0);
+        assert!(degraded);
+        assert!(!all_lethal);
+        assert_eq!(best_act, 3u16);
+        assert!(q.iter().all(|&(_, v)| v.is_finite() && v == 0.0));
+    }
+
+    #[test]
+    fn incompatible_world_lethals_do_not_set_all_lethal() {
+        let acts = vec![END_TURN as u16, 1u16, 2u16];
+        let mut q1 = HashMap::new();
+        q1.insert(1u16, 1.0);
+        let mut l1 = HashMap::new();
+        l1.insert(1u16, vec![1u16, 10u16]);
+        let w1 = WorldResult { q: q1, lethal: true, lines: l1 };
+
+        let mut q2 = HashMap::new();
+        q2.insert(2u16, 1.0);
+        let mut l2 = HashMap::new();
+        l2.insert(2u16, vec![2u16, 11u16]);
+        let w2 = WorldResult { q: q2, lethal: true, lines: l2 };
+
+        let (_q, best_act, lethal_w, all_lethal, degraded) =
+            aggregate_world_q(&[w1, w2], &acts, 1.0);
+        assert!(!degraded);
+        assert!(best_act == 1u16 || best_act == 2u16);
+        assert_eq!(lethal_w, 1, "only 1 world is lethal for the chosen action");
+        assert!(!all_lethal, "incompatible lethal first actions must not set all_lethal=true");
+
+        // When both worlds prove lethal on the same chosen action, all_lethal must be true.
+        let mut qs1 = HashMap::new();
+        qs1.insert(1u16, 1.0);
+        let mut qs2 = HashMap::new();
+        qs2.insert(1u16, 1.0);
+        let ws1 = WorldResult { q: qs1, lethal: true, lines: HashMap::from([(1u16, vec![1u16])]) };
+        let ws2 = WorldResult { q: qs2, lethal: true, lines: HashMap::from([(1u16, vec![1u16])]) };
+        let (_q2, best_act2, lethal_w2, all_lethal2, degraded2) =
+            aggregate_world_q(&[ws1, ws2], &acts, 1.0);
+        assert!(!degraded2);
+        assert_eq!(best_act2, 1u16);
+        assert_eq!(lethal_w2, 2);
+        assert!(all_lethal2);
+    }
+
+    #[test]
+    fn analyze_tracks_belief_fallbacks_when_arch_class_missing() {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/data/bundle.json");
+        let b = load_bundle(data).unwrap();
+        let c1: Vec<i64> = b
+            .cards
+            .iter()
+            .filter(|c| c.is_collectible && (c.class_id == 1 || c.class_id == 0))
+            .take(14)
+            .flat_map(|c| [c.card_id; 3])
+            .take(40)
+            .collect();
+        let c2: Vec<i64> = b
+            .cards
+            .iter()
+            .filter(|c| c.is_collectible && (c.class_id == 2 || c.class_id == 0))
+            .take(14)
+            .flat_map(|c| [c.card_id; 3])
+            .take(40)
+            .collect();
+        let d1 = deck_from_ids(&c1).unwrap();
+        let d2 = deck_from_ids(&c2).unwrap();
+        let mut env = Env::new(d1, 1, d2.clone(), 2, 101);
+        env.reset(101).unwrap();
+        // Advance past mulligan so `analyze` runs main-phase search across worlds.
+        let m0 = legal(&mut env)[0];
+        env.step(m0 as usize).unwrap();
+        let m1 = legal(&mut env)[0];
+        env.step(m1 as usize).unwrap();
+        while !env.core.terminated() && legal(&mut env).len() <= 1 {
+            let a = legal(&mut env)[0];
+            env.step(a as usize).unwrap();
+        }
+
+        let opp_cls = env.core.player_classes[(1 - env.decision_player()) as usize];
+        let opp_cards: &[crate::bundle::Card] = if opp_cls == 2 {
+            d2.as_slice()
+        } else {
+            &env.core.deck_lists[(1 - env.decision_player()) as usize]
+        };
+        let mut counts = HashMap::new();
+        for c in opp_cards {
+            *counts.entry(c.card_id).or_default() += 1;
+        }
+        let cards_vec: Vec<_> = counts
+            .iter()
+            .map(|(&cid, &n)| (b.card(cid).unwrap(), n))
+            .collect();
+        let post = ArchPosterior::new(
+            vec![ArchEntry { counts, cards: cards_vec, log_prior: 0.0, filler: vec![] }],
+            0.05,
+        );
+
+        let mut cfg = TeacherCfg::default();
+        cfg.worlds = 3;
+        cfg.plan.beam = 4;
+        cfg.reply = false;
+        let ev = Heuristic { w: Weights::default() };
+
+        // Missing opponent class in Arch belief -> increments belief_fallbacks.
+        let mut wrong_arch = HashMap::new();
+        wrong_arch.insert(if opp_cls == 7 { 6 } else { 7 }, post.clone());
+        let an_miss = analyze(&mut env, &cfg, &Belief::Arch(wrong_arch), &ev, 777);
+        assert_eq!(an_miss.belief_fallbacks, 3);
+
+        // Matching opponent class -> belief_fallbacks == 0.
+        let mut right_arch = HashMap::new();
+        right_arch.insert(opp_cls, post);
+        let an_hit = analyze(&mut env, &cfg, &Belief::Arch(right_arch), &ev, 777);
+        assert_eq!(an_hit.belief_fallbacks, 0);
+    }
 }

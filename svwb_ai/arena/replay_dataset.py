@@ -245,8 +245,8 @@ def _opening_hands_match_decks(
         for raw_cid in deck_ids:
             cid = _safe_int(raw_cid, 0)
             if cid not in bundle_cards:
-                base_id, degraded = norm.to_base_id(cid, fallback_class_id=cls_id)
-                if degraded or base_id not in bundle_cards:
+                base_id, is_exact = norm.to_base_id(cid, fallback_class_id=cls_id)
+                if not is_exact or base_id not in bundle_cards:
                     return False
                 cid = int(base_id)
             deck_cnt[cid] += 1
@@ -260,8 +260,8 @@ def _opening_hands_match_decks(
                 continue
             hcid = raw_hcid
             if hcid not in bundle_cards:
-                base_id, degraded = norm.to_base_id(hcid, fallback_class_id=cls_id)
-                if degraded or base_id not in bundle_cards:
+                base_id, is_exact = norm.to_base_id(hcid, fallback_class_id=cls_id)
+                if not is_exact or base_id not in bundle_cards:
                     return False
                 hcid = int(base_id)
             hand_cnt[hcid] += 1

@@ -168,9 +168,13 @@ pub fn revealed(env: &Env, owner: i64) -> HashMap<i64, u32> {
 }
 
 pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> Env {
+    determinize_counted(env, viewer, belief, rng).0
+}
+
+pub fn determinize_counted(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> (Env, bool) {
     let mut w = env.clone();
     if matches!(belief, Belief::Cheat) {
-        return w;
+        return (w, false);
     }
     let opp = 1 - viewer;
     let hidden = hidden_hand_indices(&w, opp);
@@ -196,15 +200,15 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
                 v.truncate(count);
                 v
             }
-            _ => return oracle_fallback(env, viewer, rng),
+            _ => return (oracle_fallback(env, viewer, rng), true),
         },
         Belief::Arch(by_class) => match by_class.get(&class_id) {
             Some(post) if !post.entries.is_empty() => post.sample_remaining(&revealed(&w, opp), count, rng),
-            _ => return oracle_fallback(env, viewer, rng),
+            _ => return (oracle_fallback(env, viewer, rng), true),
         },
     };
     if pool.len() < count {
-        return oracle_fallback(env, viewer, rng);
+        return (oracle_fallback(env, viewer, rng), true);
     }
     {
         let p = w.core.pm(opp);
@@ -217,9 +221,74 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
     }
     rng.shuffle(&mut w.core.pm(viewer).deck);
     w.core.rng.seed(rng.next_u64());
-    w
+    (w, false)
 }
 
 fn oracle_fallback(env: &Env, viewer: i64, rng: &mut Rng) -> Env {
-    determinize(env, viewer, &Belief::Oracle, rng)
+    determinize_counted(env, viewer, &Belief::Oracle, rng).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::load_bundle;
+    use crate::env::deck_from_ids;
+
+    fn test_env() -> (Env, Vec<Card>) {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/data/bundle.json");
+        let b = load_bundle(data).unwrap();
+        let c1: Vec<i64> = b
+            .cards
+            .iter()
+            .filter(|c| c.is_collectible && (c.class_id == 1 || c.class_id == 0))
+            .take(14)
+            .flat_map(|c| [c.card_id; 3])
+            .take(40)
+            .collect();
+        let c2: Vec<i64> = b
+            .cards
+            .iter()
+            .filter(|c| c.is_collectible && (c.class_id == 2 || c.class_id == 0))
+            .take(14)
+            .flat_map(|c| [c.card_id; 3])
+            .take(40)
+            .collect();
+        let d1 = deck_from_ids(&c1).unwrap();
+        let d2 = deck_from_ids(&c2).unwrap();
+        let mut env = Env::new(d1, 1, d2.clone(), 2, 42);
+        env.reset(42).unwrap();
+        (env, d2)
+    }
+
+    #[test]
+    fn arch_belief_counts_fallback_when_class_missing() {
+        let (env, opp_deck) = test_env();
+        let mut counts: HashMap<i64, u32> = HashMap::new();
+        for c in &opp_deck {
+            *counts.entry(c.card_id).or_default() += 1;
+        }
+        let cards: Vec<(Card, u32)> = opp_deck
+            .iter()
+            .copied()
+            .fold(HashMap::<i64, (Card, u32)>::new(), |mut acc, c| {
+                acc.entry(c.card_id).or_insert((c, 0)).1 += 1;
+                acc
+            })
+            .into_values()
+            .collect();
+        let entry = ArchEntry { counts, cards, log_prior: 0.0, filler: vec![] };
+        let post = ArchPosterior::new(vec![entry], 0.05);
+
+        // Opponent is class 2; belief only configured for class 1 -> fallback = true.
+        let mut missing_map = HashMap::new();
+        missing_map.insert(1, post.clone());
+        let (_, fb_missing) = determinize_counted(&env, 0, &Belief::Arch(missing_map), &mut Rng::new(7));
+        assert!(fb_missing, "missing opponent class must trigger belief fallback");
+
+        // Belief configured for class 2 -> fallback = false.
+        let mut hit_map = HashMap::new();
+        hit_map.insert(2, post);
+        let (_, fb_hit) = determinize_counted(&env, 0, &Belief::Arch(hit_map), &mut Rng::new(7));
+        assert!(!fb_hit, "configured opponent class must not trigger belief fallback");
+    }
 }

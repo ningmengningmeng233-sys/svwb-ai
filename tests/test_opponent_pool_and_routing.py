@@ -283,33 +283,50 @@ def test_brain_router_supports_new_s11_ace_decks_and_gate_fallback(tmp_path: Pat
     models_dir = tmp_path / "models"
     dummy_net = EntityActionNet(vocab_size=1024, d_model=64, n_layers=1, nhead=4)
 
-    # 1. 未训练时 -> 全部平滑降级为 heuristic_teacher_fallback（Pure Teacher）
+    # 1. 未训练时 -> 全部平滑降级为 pure_search（Pure Teacher）
     router_empty = BrainRouter(registry=reg, models_dir=models_dir, threads=1)
     for did, spec in new_specs.items():
         routed, srv = router_empty._resolve_model(spec.class_id, spec.cards)
-        assert routed == "heuristic_teacher_fallback", f"{did} unexpectedly routed to {routed}"
+        assert routed in ("pure_search", "heuristic_teacher_fallback"), f"{did} unexpectedly routed to {routed}"
+        assert routed == "pure_search"
         assert srv is None
 
-    # 2. passed=False 时 -> 绝不挂载 NetServer，平滑走 Pure Teacher
+    # 2. passed=False 时 -> 绝不挂载 NetServer，实际执行者必须标注为 pure_search 且记录门禁失败原因
     fail_dir = models_dir / "u_nightmare_aggro_s11"
     fail_dir.mkdir(parents=True)
     dummy_net.save_checkpoint(fail_dir / "model.pt")
-    (fail_dir / "eval_report.json").write_text(json.dumps({"passed": False}), encoding="utf-8")
+    (fail_dir / "eval_report.json").write_text(
+        json.dumps({"deck_id": "u_nightmare_aggro_s11", "passed": False}),
+        encoding="utf-8",
+    )
 
     # 3. passed=True 时 -> 精准命中并成功挂载 NetServer
     for pass_id in ("r_portal_orchis_s11", "u_forest_aggro_s11"):
         p_dir = models_dir / pass_id
         p_dir.mkdir(parents=True)
         dummy_net.save_checkpoint(p_dir / "model.pt")
-        (p_dir / "eval_report.json").write_text(json.dumps({"passed": True}), encoding="utf-8")
+        (p_dir / "eval_report.json").write_text(
+            json.dumps({"deck_id": pass_id, "passed": True}),
+            encoding="utf-8",
+        )
 
     router_loaded = BrainRouter(registry=reg, models_dir=models_dir, threads=1)
 
-    routed_fail, srv_fail = router_loaded._resolve_model(
+    route_fail_res, srv_fail = router_loaded._resolve_route(
         new_specs["u_nightmare_aggro_s11"].class_id,
         new_specs["u_nightmare_aggro_s11"].cards,
     )
     assert srv_fail is None
+    assert route_fail_res.routed_model == "pure_search"
+    assert route_fail_res.candidate_model == "u_nightmare_aggro_s11"
+    assert "gate_failed:u_nightmare_aggro_s11" in route_fail_res.fallback_reason
+
+    routed_fail, srv_fail2 = router_loaded._resolve_model(
+        new_specs["u_nightmare_aggro_s11"].class_id,
+        new_specs["u_nightmare_aggro_s11"].cards,
+    )
+    assert routed_fail == "pure_search"
+    assert srv_fail2 is None
 
     for pass_id in ("r_portal_orchis_s11", "u_forest_aggro_s11"):
         spec = new_specs[pass_id]

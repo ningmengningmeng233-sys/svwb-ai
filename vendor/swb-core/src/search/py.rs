@@ -117,7 +117,8 @@ impl PyEval {
                     for j in 0..n {
                         let (e, p) = items[start + j];
                         let flip = !e.terminated() && e.state.active_player != p;
-                        out[start + j] = if flip { -vals[j] } else { vals[j] };
+                        let clean = sanitize_py_eval_value(vals[j]);
+                        out[start + j] = if flip { -clean } else { clean };
                     }
                 }
                 start += n;
@@ -165,7 +166,7 @@ impl NetServer {
         self.inner.obs_size()
     }
 
-    /// GPU calls, rows, requests and the largest batch so far.
+    /// GPU calls, rows, requests, largest batch and error/NaN counts so far.
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.inner.stats();
         let d = PyDict::new(py);
@@ -173,6 +174,9 @@ impl NetServer {
         d.set_item("rows", s.rows)?;
         d.set_item("requests", s.requests)?;
         d.set_item("max_rows", s.max_rows)?;
+        d.set_item("errors", s.errors)?;
+        d.set_item("error_rows", s.error_rows)?;
+        d.set_item("nan_rows", s.nan_rows)?;
         Ok(d)
     }
 }
@@ -242,6 +246,8 @@ fn analysis_dict<'py>(py: Python<'py>, a: &Analysis) -> PyResult<Bound<'py, PyDi
     d.set_item("trivial", a.trivial)?;
     d.set_item("line", a.line.clone())?;
     d.set_item("all_lethal", a.all_lethal)?;
+    d.set_item("degraded", a.degraded)?;
+    d.set_item("belief_fallbacks", a.belief_fallbacks)?;
     let s = PyDict::new(py);
     s.set_item("expanded", a.stats.expanded)?;
     s.set_item("evaluated", a.stats.evaluated)?;
@@ -250,6 +256,7 @@ fn analysis_dict<'py>(py: Python<'py>, a: &Analysis) -> PyResult<Bound<'py, PyDi
     s.set_item("errors", a.stats.errors)?;
     s.set_item("lethal_nodes", a.stats.lethal_nodes)?;
     s.set_item("lethal_skipped", a.stats.lethal_skipped)?;
+    s.set_item("belief_fallbacks", a.belief_fallbacks)?;
     d.set_item("stats", s)?;
     Ok(d)
 }
@@ -798,4 +805,24 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(play_match, m)?)?;
     m.add_function(wrap_pyfunction!(summary, m)?)?;
     Ok(())
+}
+
+#[cfg(any(feature = "python-numpy", test))]
+#[inline]
+fn sanitize_py_eval_value(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_py_eval_value;
+
+    #[test]
+    fn py_eval_sanitizes_non_finite_values() {
+        assert_eq!(sanitize_py_eval_value(f32::NAN), 0.0);
+        assert_eq!(sanitize_py_eval_value(f32::INFINITY), 0.0);
+        assert_eq!(sanitize_py_eval_value(f32::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_py_eval_value(0.375), 0.375);
+        assert_eq!(sanitize_py_eval_value(-0.5), -0.5);
+    }
 }

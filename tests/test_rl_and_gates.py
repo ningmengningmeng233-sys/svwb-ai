@@ -162,6 +162,11 @@ def test_smoke_distill_and_five_gates(tmp_path):
     assert rep.lethal_pass_rate == 1.0
     assert rep.latency_ms_p95 < 600.0
     assert rep.passed is True
+    assert rep.details["num_seeds"] == 2
+    assert rep.details["games_per_arm"] == 4
+    assert rep.details["verdict"] == "insufficient_evidence"
+    assert len(rep.details["paired_results"]) == 2
+    assert rep.details["config_fingerprint"]["eval_mode"] == "standard"
 
 
 def test_benchmarks_lethal_100_and_tactical_120_integrity():

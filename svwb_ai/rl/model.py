@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections import deque
+import os
+from pathlib import Path, PosixPath, PurePath, WindowsPath
+import secrets
 from typing import Any
 
 import numpy as np
@@ -11,11 +14,41 @@ import torch.nn as nn
 
 from svwb_ai import swb_core
 from svwb_ai.rl import ensure_bundle_loaded
+from svwb_ai.utils.atomic_io import atomic_torch_save
 
 OBS_V3_BYTES = 1024
 ORACLE_OBS_BYTES = 256
 ACTION_DIM = 112
 ILLEGAL_LOGIT_FILL = -1e38
+
+
+def sanitize_checkpoint_value(val: Any) -> Any:
+    """将元数据递归转换为纯 Python 内置类型与 Tensor，确保 weights_only=True 安全加载。"""
+    if isinstance(val, PurePath):
+        return str(val)
+    if isinstance(val, torch.Tensor):
+        return val.detach().cpu()
+    if isinstance(val, np.ndarray):
+        return val.tolist()
+    if isinstance(val, np.generic):
+        return val.item()
+    if isinstance(val, dict):
+        return {
+            str(k) if isinstance(k, PurePath) else sanitize_checkpoint_value(k): sanitize_checkpoint_value(v)
+            for k, v in val.items()
+        }
+    if isinstance(val, (list, deque, set)):
+        return [sanitize_checkpoint_value(x) for x in val]
+    if isinstance(val, tuple):
+        return tuple(sanitize_checkpoint_value(x) for x in val)
+    return val
+
+
+def safe_torch_load(path: str | Path, map_location: str | torch.device = "cpu") -> Any:
+    """使用 weights_only=True 安全加载检查点，杜绝任意 pickle 代码执行。"""
+    ckpt_path = Path(path)
+    with torch.serialization.safe_globals([Path, PosixPath, WindowsPath]):
+        return torch.load(ckpt_path, map_location=map_location, weights_only=True)
 
 
 def _resolve_nhead(d_model: int, nhead: int | None) -> int:
@@ -292,15 +325,13 @@ class EntityActionNet(nn.Module):
 
     def save_checkpoint(self, path: str | Path, extra: dict[str, Any] | None = None) -> Path:
         out_path = Path(path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {
             "config": self.config_dict(),
             "model_state": {k: v.detach().cpu() for k, v in self.state_dict().items()},
         }
         if extra:
-            payload["extra"] = extra
-        torch.save(payload, out_path)
-        return out_path
+            payload["extra"] = sanitize_checkpoint_value(extra)
+        return atomic_torch_save(payload, out_path)
 
     @classmethod
     def from_checkpoint(
@@ -308,7 +339,9 @@ class EntityActionNet(nn.Module):
         path: str | Path,
         device: str | torch.device = "cpu",
     ) -> EntityActionNet:
-        payload = torch.load(Path(path), map_location="cpu", weights_only=False)
+        payload = safe_torch_load(path, map_location="cpu")
+        if not isinstance(payload, dict):
+            raise ValueError(f"检查点格式非法（非 dict）: {path}")
         cfg = payload.get("config", {})
         net = cls(
             vocab_size=int(cfg.get("vocab_size", 1024)),
@@ -327,6 +360,7 @@ class EntityActionNet(nn.Module):
     def export_onnx(self, path: str | Path, opset_version: int = 17) -> Path:
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}.onnx"
         was_training = self.training
         prev_device = next(self.parameters()).device
         prev_mha_fastpath = torch.backends.mha.get_fastpath_enabled()
@@ -341,7 +375,7 @@ class EntityActionNet(nn.Module):
                 torch.onnx.export(
                     wrapper,
                     (dummy_obs, dummy_mask),
-                    str(out_path),
+                    str(tmp_path),
                     export_params=True,
                     opset_version=int(opset_version),
                     do_constant_folding=True,
@@ -355,6 +389,13 @@ class EntityActionNet(nn.Module):
                     },
                     dynamo=False,
                 )
+            os.replace(tmp_path, out_path)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         finally:
             torch.backends.mha.set_fastpath_enabled(prev_mha_fastpath)
             self.to(prev_device)

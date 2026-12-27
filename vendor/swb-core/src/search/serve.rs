@@ -43,12 +43,34 @@ struct Queue {
     done: bool,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServeStats {
     pub calls: u64,
     pub rows: u64,
     pub requests: u64,
     pub max_rows: u64,
+    pub errors: u64,
+    pub error_rows: u64,
+    pub nan_rows: u64,
+}
+
+pub(crate) fn sanitize_net_row(val: f32, logits_src: &[f32], logits_dst: &mut [f32]) -> (f32, bool) {
+    let mut had_nan = false;
+    let clean_val = if val.is_finite() {
+        val
+    } else {
+        had_nan = true;
+        0.0
+    };
+    for (dst, &src) in logits_dst.iter_mut().zip(logits_src.iter()) {
+        if src.is_finite() {
+            *dst = src;
+        } else {
+            had_nan = true;
+            *dst = 0.0;
+        }
+    }
+    (clean_val, had_nan)
 }
 
 pub struct Server {
@@ -158,6 +180,9 @@ impl Server {
         let rows: Vec<(usize, usize)> = reqs.iter().enumerate().flat_map(|(i, r)| (0..r.n).map(move |j| (i, j))).collect();
         let mut calls = 0u64;
         let mut max_rows = 0u64;
+        let mut errors = 0u64;
+        let mut error_rows = 0u64;
+        let mut nan_rows = 0u64;
         for chunk in rows.chunks(self.cap) {
             let n = chunk.len();
             {
@@ -172,6 +197,8 @@ impl Server {
             max_rows = max_rows.max(n as u64);
             if let Err(err) = self.func.call1(py, (n,)) {
                 err.print(py);
+                errors += 1;
+                error_rows += n as u64;
                 continue; // zeros
             }
             let v = self.val.bind(py);
@@ -181,8 +208,15 @@ impl Server {
             let lro = l.readonly();
             let lg = lro.as_slice().expect("logits buffer must be contiguous");
             for (k, &(i, j)) in chunk.iter().enumerate() {
-                res[i].0[j] = vals[k];
-                res[i].1[j * ACTION_SIZE..(j + 1) * ACTION_SIZE].copy_from_slice(&lg[k * ACTION_SIZE..(k + 1) * ACTION_SIZE]);
+                let (clean_v, had_nan) = sanitize_net_row(
+                    vals[k],
+                    &lg[k * ACTION_SIZE..(k + 1) * ACTION_SIZE],
+                    &mut res[i].1[j * ACTION_SIZE..(j + 1) * ACTION_SIZE],
+                );
+                res[i].0[j] = clean_v;
+                if had_nan {
+                    nan_rows += 1;
+                }
             }
         }
         {
@@ -191,6 +225,9 @@ impl Server {
             s.rows += rows.len() as u64;
             s.requests += reqs.len() as u64;
             s.max_rows = s.max_rows.max(max_rows);
+            s.errors += errors;
+            s.error_rows += error_rows;
+            s.nan_rows += nan_rows;
         }
         for (r, out) in reqs.iter().zip(res) {
             *r.out.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
@@ -322,5 +359,34 @@ impl Evaluator for NetEval {
         }
         let (_, lg) = self.server.submit(buf, n);
         Some(lg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_net_row_replaces_non_finite_and_flags_row() {
+        let mut src = vec![0.25f32; ACTION_SIZE];
+        let mut dst = vec![-1.0f32; ACTION_SIZE];
+        let (v_ok, nan_ok) = sanitize_net_row(0.4, &src, &mut dst);
+        assert_eq!(v_ok, 0.4);
+        assert!(!nan_ok);
+        assert!(dst.iter().all(|&x| x == 0.25));
+
+        src[7] = f32::NAN;
+        src[19] = f32::INFINITY;
+        let (v_bad, nan_bad) = sanitize_net_row(f32::NEG_INFINITY, &src, &mut dst);
+        assert_eq!(v_bad, 0.0);
+        assert!(nan_bad);
+        assert_eq!(dst[7], 0.0);
+        assert_eq!(dst[19], 0.0);
+        assert_eq!(dst[0], 0.25);
+
+        let st = ServeStats::default();
+        assert_eq!(st.errors, 0);
+        assert_eq!(st.error_rows, 0);
+        assert_eq!(st.nan_rows, 0);
     }
 }

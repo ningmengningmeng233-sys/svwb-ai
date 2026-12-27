@@ -1,23 +1,195 @@
-"""五道质检门禁评估器：合法性零错误、100 题必杀、120 题战术、400 局 CRN 同种子外战与延迟门禁。"""
+"""五道质检门禁评估器：合法性零错误、100 题必杀、卡组专属战术题、CRN 配对统计外战与延迟门禁。
+
+注意：本模块在导入阶段不依赖 `swb_core` 或 `svwb_ai.rl.model`，支持无扩展环境下的纯统计计算与报告反序列化。
+"""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
+from statistics import NormalDist
 import time
 from typing import Any
 
 import numpy as np
 
-from svwb_ai import swb_core
 from svwb_ai.decks import DeckRegistry, DeckSpec
 from svwb_ai.rl import (
     DEFAULT_LETHAL_BENCHMARK_PATH,
     DEFAULT_TACTICAL_BENCHMARK_PATH,
     ensure_bundle_loaded,
 )
-from svwb_ai.rl.model import ACTION_DIM, LocalInferenceEngine, OBS_V3_BYTES, ORACLE_OBS_BYTES
+
+OBS_V3_BYTES = 1024
+ORACLE_OBS_BYTES = 256
+ACTION_DIM = 112
+
+VALID_CRN_EVAL_MODES: tuple[str, ...] = ("standard", "deployment")
+VALID_CRN_BELIEF_MODES: tuple[str, ...] = ("oracle", "arch", "pool")
+
+# 精确双侧 95% Student-t 分布临界值（df = 1..30），df > 30 采用 4 阶 Cornish-Fisher 展开
+_T_CRIT_95_TABLE: dict[int, float] = {
+    1: 12.706205,
+    2: 4.302653,
+    3: 3.182446,
+    4: 2.776445,
+    5: 2.570582,
+    6: 2.446912,
+    7: 2.364624,
+    8: 2.306004,
+    9: 2.262157,
+    10: 2.228139,
+    11: 2.200985,
+    12: 2.178813,
+    13: 2.160369,
+    14: 2.144787,
+    15: 2.131450,
+    16: 2.119905,
+    17: 2.109816,
+    18: 2.100922,
+    19: 2.093024,
+    20: 2.085963,
+    21: 2.079614,
+    22: 2.073873,
+    23: 2.068658,
+    24: 2.063899,
+    25: 2.059539,
+    26: 2.055529,
+    27: 2.051831,
+    28: 2.048407,
+    29: 2.045230,
+    30: 2.042272,
+}
+
+
+def _t_critical(df: int, confidence: float = 0.95) -> float:
+    """返回自由度 df 的双侧 Student-t 临界值。"""
+    if df < 1:
+        return float("inf")
+    conf = float(confidence)
+    if not (0.0 < conf < 1.0):
+        raise ValueError(f"confidence 必须在 (0, 1) 之间，当前为 {confidence}")
+    if math.isclose(conf, 0.95, rel_tol=0.0, abs_tol=1e-9) and df in _T_CRIT_95_TABLE:
+        return _T_CRIT_95_TABLE[df]
+    z = NormalDist().inv_cdf(0.5 + 0.5 * conf)
+    v = float(df)
+    z2 = z * z
+    z3 = z2 * z
+    z5 = z3 * z2
+    z7 = z5 * z2
+    return float(
+        z
+        + (z3 + z) / (4.0 * v)
+        + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * v * v)
+        + (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / (384.0 * v * v * v)
+    )
+
+
+def compute_paired_crn_stats(
+    pair_records: Sequence[Mapping[str, Any] | float | int],
+    *,
+    min_winrate_gain: float = 0.0,
+    min_seeds: int = 10,
+    confidence: float = 0.95,
+) -> dict[str, Any]:
+    """对同种子先后手配对 CRN 战绩计算配对差值、精确 t 分布 95% 置信区间与统计结论。
+
+    每个种子（先手+后手两局）组成一个独立配对单元：`diff = cand_seed_score - base_seed_score`。
+    判定规则：
+    - `num_seeds < min_seeds` -> `"insufficient_evidence"`
+    - `ci95_low > min_winrate_gain` -> `"pass"`
+    - `ci95_high <= min_winrate_gain`（含全 0 差值） -> `"reject"`
+    - 置信区间跨过阈值 -> `"insufficient_evidence"`
+    """
+    diffs: list[float] = []
+    games_per_arm = 0
+    for rec in pair_records:
+        if isinstance(rec, Mapping):
+            if "diff" in rec and rec["diff"] is not None:
+                diff = float(rec["diff"])
+            else:
+                if "cand_first" in rec and "cand_second" in rec:
+                    c_score = 0.5 * (float(rec["cand_first"]) + float(rec["cand_second"]))
+                else:
+                    c_score = float(rec["cand_score"])
+                if "base_first" in rec and "base_second" in rec:
+                    b_score = 0.5 * (float(rec["base_first"]) + float(rec["base_second"]))
+                else:
+                    b_score = float(rec["base_score"])
+                diff = c_score - b_score
+            diffs.append(diff)
+            games_per_arm += int(rec.get("games_per_arm", 2))
+        else:
+            diffs.append(float(rec))
+            games_per_arm += 2
+
+    num_seeds = len(diffs)
+    min_gain = float(min_winrate_gain)
+    req_seeds = max(1, int(min_seeds))
+    ci_method = "paired_t_ci95" if math.isclose(confidence, 0.95, abs_tol=1e-9) else f"paired_t_ci{int(round(confidence * 100))}"
+
+    if num_seeds == 0:
+        return {
+            "num_seeds": 0,
+            "games_per_arm": 0,
+            "mean_diff": 0.0,
+            "std_diff": 0.0,
+            "se_diff": 0.0,
+            "t_critical": None,
+            "confidence": float(confidence),
+            "min_winrate_gain": min_gain,
+            "min_seeds": req_seeds,
+            "ci95_low": 0.0,
+            "ci95_high": 0.0,
+            "ci_method": ci_method,
+            "verdict": "insufficient_evidence",
+            "passed": False,
+        }
+
+    arr = np.asarray(diffs, dtype=np.float64)
+    mean_diff = float(np.mean(arr))
+    if num_seeds >= 2:
+        std_diff = float(np.std(arr, ddof=1))
+        se_diff = float(std_diff / math.sqrt(num_seeds))
+        t_crit = _t_critical(num_seeds - 1, confidence=float(confidence))
+        half_w = float(t_crit * se_diff)
+    else:
+        std_diff = 0.0
+        se_diff = 0.0
+        t_crit = float("inf")
+        half_w = 0.0
+
+    ci_low = float(mean_diff - half_w)
+    ci_high = float(mean_diff + half_w)
+
+    if num_seeds < req_seeds:
+        verdict = "insufficient_evidence"
+    elif ci_low > min_gain:
+        verdict = "pass"
+    elif ci_high <= min_gain:
+        verdict = "reject"
+    else:
+        verdict = "insufficient_evidence"
+
+    return {
+        "num_seeds": int(num_seeds),
+        "games_per_arm": int(games_per_arm),
+        "mean_diff": mean_diff,
+        "std_diff": std_diff,
+        "se_diff": se_diff,
+        "t_critical": None if not math.isfinite(t_crit) else float(t_crit),
+        "confidence": float(confidence),
+        "min_winrate_gain": min_gain,
+        "min_seeds": req_seeds,
+        "ci95_low": ci_low,
+        "ci95_high": ci_high,
+        "ci_method": ci_method,
+        "verdict": verdict,
+        "passed": verdict == "pass",
+    }
 
 
 @dataclass
@@ -46,11 +218,64 @@ class GateConfig:
     lethal_path: Path = DEFAULT_LETHAL_BENCHMARK_PATH
     tactical_path: Path = DEFAULT_TACTICAL_BENCHMARK_PATH
     opponent_pool: str = "all"
+    crn_eval_mode: str = "standard"
+    crn_leaf_top: int = 0
+    crn_reply_leaf_top: int = 0
+    crn_mulligan_keep_cost: int = 3
+    crn_belief_mode: str = "oracle"
+    crn_min_seeds: int = 10
+    crn_confidence: float = 0.95
+    min_tactical_items: int = 1
+
+
+def resolve_crn_eval_params(cfg: GateConfig) -> dict[str, Any]:
+    """根据标准模式 / 部署配置对打模式解析最终生效的搜索、剪枝与信念参数。"""
+    eval_mode = str(cfg.crn_eval_mode or "standard").strip().lower()
+    if eval_mode not in VALID_CRN_EVAL_MODES:
+        raise ValueError(
+            f"不支持的 crn_eval_mode={cfg.crn_eval_mode!r}，仅支持 {', '.join(VALID_CRN_EVAL_MODES)}"
+        )
+    raw_belief = str(cfg.crn_belief_mode or "oracle").strip().lower()
+    if raw_belief not in VALID_CRN_BELIEF_MODES:
+        raise ValueError(
+            f"不支持的 crn_belief_mode={cfg.crn_belief_mode!r}，仅支持 {', '.join(VALID_CRN_BELIEF_MODES)}"
+        )
+
+    if eval_mode == "deployment":
+        belief_mode = "arch" if raw_belief == "oracle" else raw_belief
+        leaf_top = int(cfg.crn_leaf_top) if int(cfg.crn_leaf_top) > 0 else 4
+        reply_leaf_top = int(cfg.crn_reply_leaf_top) if int(cfg.crn_reply_leaf_top) > 0 else 2
+        prior_k = int(cfg.crn_net_prior_k)
+        mulligan_keep_cost = int(cfg.crn_mulligan_keep_cost)
+    else:
+        belief_mode = raw_belief
+        leaf_top = int(cfg.crn_leaf_top)
+        reply_leaf_top = int(cfg.crn_reply_leaf_top)
+        prior_k = int(cfg.crn_net_prior_k)
+        mulligan_keep_cost = int(cfg.crn_mulligan_keep_cost)
+
+    return {
+        "eval_mode": eval_mode,
+        "worlds": int(cfg.crn_teacher_worlds),
+        "beam": int(cfg.crn_teacher_beam),
+        "reply": bool(cfg.crn_teacher_reply),
+        "alpha": float(cfg.crn_net_alpha),
+        "prior_k": prior_k,
+        "leaf_top": leaf_top,
+        "reply_leaf_top": reply_leaf_top,
+        "mulligan_keep_cost": mulligan_keep_cost,
+        "belief_mode": belief_mode,
+        "opponent_pool": str(cfg.opponent_pool),
+        "seed": int(cfg.seed),
+        "crn_pairs": int(cfg.crn_pairs),
+        "min_seeds": int(cfg.crn_min_seeds),
+        "min_winrate_gain": float(cfg.min_winrate_gain),
+    }
 
 
 @dataclass
 class GateReport:
-    """五道质检门禁输出报告。"""
+    """五道质检门禁输出报告（保持向后兼容旧 eval_report.json 结构）。"""
 
     deck_id: str
     passed: bool
@@ -69,6 +294,30 @@ class GateReport:
     latency_ms_p95: float
     details: dict[str, Any] = field(default_factory=dict)
 
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> GateReport:
+        """向后兼容反序列化新旧版本的 eval_report.json。"""
+        if not isinstance(raw, Mapping):
+            raise ValueError("eval_report.json 顶层必须为 JSON 对象")
+        return cls(
+            deck_id=str(raw["deck_id"]),
+            passed=bool(raw["passed"]),
+            legality_errors=int(raw["legality_errors"]),
+            legality_games=int(raw["legality_games"]),
+            lethal_pass_rate=float(raw["lethal_pass_rate"]),
+            lethal_solved=int(raw["lethal_solved"]),
+            lethal_total=int(raw["lethal_total"]),
+            tactical_top1=float(raw["tactical_top1"]),
+            tactical_q_regret=float(raw["tactical_q_regret"]),
+            tactical_total=int(raw["tactical_total"]),
+            candidate_winrate=float(raw["candidate_winrate"]),
+            baseline_winrate=float(raw["baseline_winrate"]),
+            winrate_delta=float(raw["winrate_delta"]),
+            crn_games=int(raw["crn_games"]),
+            latency_ms_p95=float(raw["latency_ms_p95"]),
+            details=dict(raw.get("details") or {}),
+        )
+
 
 def _resolve_deck(deck_id: str, registry: DeckRegistry) -> DeckSpec:
     aces = registry.ace_decks()
@@ -80,15 +329,17 @@ def _resolve_deck(deck_id: str, registry: DeckRegistry) -> DeckSpec:
     raise KeyError(f"未找到卡组：{deck_id}")
 
 
-def _run_batch_games(
-    engine: LocalInferenceEngine,
+def _run_batch_games_detailed(
+    engine: Any,
     pairs: list[tuple[list[int], int, list[int], int]],
     seeds: list[int],
     threads: int,
     target_seats: np.ndarray | None = None,
-    opponent_engine: LocalInferenceEngine | None = None,
-) -> tuple[int, float]:
-    """在 BatchEnv 上并行执行完整对局，返回 (error_count, target_seat_winrate)。"""
+    opponent_engine: Any | None = None,
+) -> tuple[int, float, list[float]]:
+    """在 BatchEnv 上并行执行完整对局，返回 (error_count, target_seat_winrate, per_game_scores)。"""
+    from svwb_ai import swb_core
+
     n = len(pairs)
     env = swb_core.BatchEnv(pairs, seeds, threads=max(1, min(threads, n)))
     obs_buf = np.zeros(n * OBS_V3_BYTES, dtype=np.uint8)
@@ -102,7 +353,7 @@ def _run_batch_games(
     env.reset_rl_into(obs_buf, oracle_buf, mask_buf, dp_buf, anti_loop=True)
     finished = np.zeros(n, dtype=np.bool_)
     error_slots = np.zeros(n, dtype=np.bool_)
-    wins = 0.0
+    game_scores = np.full(n, 0.5, dtype=np.float64)
     rng = np.random.default_rng(seeds[0] if seeds else 0)
 
     max_steps = 400
@@ -116,7 +367,6 @@ def _run_batch_games(
         prev_dp = dp_buf.copy()
 
         if len(inactive_idx) > 0:
-            # BatchEnv.step_rl_into 会同步推进所有槽位；已完赛槽位需填入当前新局合法动作，避免触发伪非法报错
             act_buf[inactive_idx] = np.argmax(mask_2d[inactive_idx], axis=-1)
 
         if target_seats is None:
@@ -146,25 +396,46 @@ def _run_batch_games(
             if done_buf[ei] != 0:
                 finished[ei] = True
                 if target_seats is not None:
-                    # 严格使用 prev_dp 归属终局胜负
                     r_target = rew_buf[ei] if prev_dp[ei] == target_seats[ei] else -rew_buf[ei]
                     if r_target > 0.0:
-                        wins += 1.0
-                    elif r_target == 0.0:
-                        wins += 0.5
+                        game_scores[ei] = 1.0
+                    elif r_target < 0.0:
+                        game_scores[ei] = 0.0
+                    else:
+                        game_scores[ei] = 0.5
 
-    # 未完赛（超时）按 0.5 平局计入总分母，绝不从分母静默丢弃
-    unfinished = int((~finished).sum())
     errors = int(error_slots.sum())
-    winrate = (wins + 0.5 * unfinished) / max(1, n)
-    return errors, float(winrate)
+    winrate = float(np.mean(game_scores)) if n > 0 else 0.0
+    return errors, winrate, [float(x) for x in game_scores.tolist()]
+
+
+def _run_batch_games(
+    engine: Any,
+    pairs: list[tuple[list[int], int, list[int], int]],
+    seeds: list[int],
+    threads: int,
+    target_seats: np.ndarray | None = None,
+    opponent_engine: Any | None = None,
+) -> tuple[int, float]:
+    """兼容旧调用签名，返回 (error_count, target_seat_winrate)。"""
+    errors, winrate, _ = _run_batch_games_detailed(
+        engine,
+        pairs,
+        seeds,
+        threads,
+        target_seats=target_seats,
+        opponent_engine=opponent_engine,
+    )
+    return errors, winrate
 
 
 def _evaluate_lethal_gate(
-    engine: LocalInferenceEngine,
+    engine: Any,
     lethal_path: Path,
     limit: int | None,
 ) -> tuple[float, int, int, float]:
+    from svwb_ai import swb_core
+
     data = json.loads(Path(lethal_path).read_text(encoding="utf-8"))
     items = data.get("items", [])
     if limit is not None:
@@ -181,7 +452,6 @@ def _evaluate_lethal_gate(
     raw_solved = 0
     for it in items:
         spec_str = json.dumps(it["live_spec"])
-        # 搜索 + 神经网络闭环斩杀校验
         g = swb_core.live_build(spec_str)
         for _ in range(16):
             if g.terminated:
@@ -195,7 +465,6 @@ def _evaluate_lethal_gate(
         if g.terminated and g.winner == 0:
             solved += 1
 
-        # 额外记录纯神经网络贪心策略的直觉斩杀率
         g_raw = swb_core.live_build(spec_str)
         for _ in range(16):
             if g_raw.terminated or g_raw.decision_player != 0:
@@ -214,19 +483,24 @@ def _evaluate_lethal_gate(
 
 
 def _evaluate_tactical_gate(
-    engine: LocalInferenceEngine,
+    engine: Any,
     deck_id: str,
     tactical_path: Path,
     limit: int | None,
-) -> tuple[float, float, int]:
+    *,
+    min_items: int = 1,
+    min_tactical_top1: float = 0.55,
+) -> tuple[float, float, int, str]:
+    """Gate 3：严格只加载与当前 deck_id 精确匹配的题目；绝不回退旧 120 题。"""
     data = json.loads(Path(tactical_path).read_text(encoding="utf-8"))
     items = [it for it in data.get("items", []) if it.get("deck_id") == deck_id]
-    if not items:
-        items = data.get("items", [])
     if limit is not None:
         items = items[: int(limit)]
-    if not items:
-        return 0.0, 0.0, 0
+    req_min = max(1, int(min_items))
+    if len(items) < req_min:
+        return 0.0, 0.0, len(items), "insufficient_evidence"
+
+    from svwb_ai import swb_core
 
     obs_list = []
     mask_list = []
@@ -252,11 +526,33 @@ def _evaluate_tactical_gate(
         pred_q = q_map.get(pred, min(q_map.values()) if q_map else 0.0)
         regrets.append(max(0.0, best_q - pred_q))
 
-    return hits / len(items), float(np.mean(regrets)), len(items)
+    top1 = hits / len(items)
+    status = "pass" if top1 >= float(min_tactical_top1) else "fail"
+    return float(top1), float(np.mean(regrets)), len(items), status
+
+
+def _build_belief_payload(
+    belief_mode: str,
+    registry: DeckRegistry,
+    opponent_pool: str,
+) -> tuple[str, Any]:
+    """按指定信念模式构造喂给 Teacher.set_belief 的全职业信念载荷。"""
+    mode = str(belief_mode or "oracle").strip().lower()
+    if mode == "oracle":
+        return "oracle", None
+
+    from svwb_ai.brain.profiler import OpponentProfiler
+
+    profiler = OpponentProfiler(registry=registry, opponent_pool=opponent_pool)
+    if mode == "arch":
+        return "arch", profiler.arch_belief_all_classes(include_pool_fallback=True)
+    if mode == "pool":
+        return "pool", profiler.pool_belief_all_classes()
+    raise ValueError(f"不支持的 belief_mode: {belief_mode!r}")
 
 
 def _evaluate_vs_teacher_crn(
-    candidate: LocalInferenceEngine,
+    candidate: Any,
     target_spec: DeckSpec,
     metas: list[DeckSpec],
     crn_pairs: int,
@@ -268,26 +564,57 @@ def _evaluate_vs_teacher_crn(
     reply: bool = True,
     alpha: float = 0.35,
     prior_k: int = 0,
-) -> tuple[float, float, float, int]:
-    """真·CRN 门禁：Candidate(Net+Teacher) vs 纯启发式 Teacher 同种子同卡组先后手实打。"""
+    leaf_top: int = 0,
+    reply_leaf_top: int = 0,
+    mulligan_keep_cost: int = 3,
+    belief_mode: str = "oracle",
+    registry: DeckRegistry | None = None,
+    opponent_pool: str = "all",
+) -> tuple[float, float, float, int, list[dict[str, Any]]]:
+    """真·CRN 门禁：Candidate(Net+Teacher) vs 纯启发式 Teacher 同种子同卡组先后手实打，返回逐种子配对明细。"""
     from concurrent.futures import ThreadPoolExecutor
+    from svwb_ai import swb_core
 
     n_pairs = max(1, int(crn_pairs))
     srv = candidate.bind_net_server(max_batch=256, min_rows=4, max_wait_us=500)
+    reg = registry or DeckRegistry.default()
+    resolved_belief_kind, belief_payload = _build_belief_payload(belief_mode, reg, opponent_pool)
+
     games_spec: list[tuple[list[int], int, list[int], int, int, int]] = []
+    seed_meta: list[tuple[int, str, int]] = []
     for i in range(n_pairs):
         opp = metas[i % len(metas)]
         g_seed = int(seed) + 50000 + i * 97
+        seed_meta.append((g_seed, opp.id, int(opp.class_id)))
         games_spec.append((list(target_spec.cards), target_spec.class_id, list(opp.cards), opp.class_id, g_seed, 0))
         games_spec.append((list(opp.cards), opp.class_id, list(target_spec.cards), target_spec.class_id, g_seed, 1))
+
+    def _make_teacher(t_seed: int, use_net: bool) -> Any:
+        t = swb_core.Teacher(
+            worlds=int(worlds),
+            beam=int(beam),
+            reply=bool(reply),
+            threads=1,
+            seed=int(t_seed),
+            mulligan_keep_cost=int(mulligan_keep_cost),
+        )
+        if use_net:
+            t.set_net(
+                srv,
+                alpha=float(alpha),
+                prior_k=int(prior_k),
+                leaf_top=int(leaf_top),
+                reply_leaf_top=int(reply_leaf_top),
+            )
+        if resolved_belief_kind != "oracle" and belief_payload:
+            t.set_belief(resolved_belief_kind, belief_payload)
+        return t
 
     def _play_arm(use_net: bool) -> list[float]:
         def _play_one(idx_spec: tuple[int, tuple[list[int], int, list[int], int, int, int]]) -> float:
             _idx, (d0, c0, d1, c1, g_seed, my_seat) = idx_spec
-            t_cand = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 11)
-            if use_net:
-                t_cand.set_net(srv, alpha=float(alpha), prior_k=int(prior_k))
-            t_base = swb_core.Teacher(worlds=worlds, beam=beam, reply=reply, threads=1, seed=g_seed + 29)
+            t_cand = _make_teacher(g_seed + 11, use_net=use_net)
+            t_base = _make_teacher(g_seed + 29, use_net=False)
             g = swb_core.new_game(d0, c0, d1, c1, g_seed, 0)
             for _ in range(320):
                 if g.terminated:
@@ -308,14 +635,38 @@ def _evaluate_vs_teacher_crn(
 
     cand_scores = _play_arm(use_net=True)
     base_scores = _play_arm(use_net=False)
+
+    paired_results: list[dict[str, Any]] = []
+    for i, (g_seed, opp_id, opp_cls) in enumerate(seed_meta):
+        c0 = float(cand_scores[2 * i])
+        c1 = float(cand_scores[2 * i + 1])
+        b0 = float(base_scores[2 * i])
+        b1 = float(base_scores[2 * i + 1])
+        c_mean = 0.5 * (c0 + c1)
+        b_mean = 0.5 * (b0 + b1)
+        paired_results.append(
+            {
+                "seed": int(g_seed),
+                "opponent_id": opp_id,
+                "opponent_class": opp_cls,
+                "cand_first": c0,
+                "cand_second": c1,
+                "base_first": b0,
+                "base_second": b1,
+                "cand_score": c_mean,
+                "base_score": b_mean,
+                "diff": c_mean - b_mean,
+            }
+        )
+
     cand_wr = float(sum(cand_scores) / max(1, len(cand_scores)))
     base_wr = float(sum(base_scores) / max(1, len(base_scores)))
-    return cand_wr, base_wr, cand_wr - base_wr, len(games_spec)
+    return cand_wr, base_wr, cand_wr - base_wr, len(games_spec), paired_results
 
 
 def _evaluate_crn_gate(
-    candidate: LocalInferenceEngine,
-    baseline: LocalInferenceEngine | None,
+    candidate: Any,
+    baseline: Any | None,
     target_spec: DeckSpec,
     metas: list[DeckSpec],
     crn_pairs: int,
@@ -328,10 +679,16 @@ def _evaluate_crn_gate(
     teacher_reply: bool = True,
     net_alpha: float = 0.35,
     net_prior_k: int = 0,
-) -> tuple[float, float, float, int, str]:
+    leaf_top: int = 0,
+    reply_leaf_top: int = 0,
+    mulligan_keep_cost: int = 3,
+    belief_mode: str = "oracle",
+    registry: DeckRegistry | None = None,
+    opponent_pool: str = "all",
+) -> tuple[float, float, float, int, str, list[dict[str, Any]]]:
     """Gate 4：固定 (meta_deck_i, seed_i) × 先后手 CRN 配对擂台。"""
     if baseline is None and vs_teacher:
-        c_wr, b_wr, delta, total = _evaluate_vs_teacher_crn(
+        c_wr, b_wr, delta, total, paired = _evaluate_vs_teacher_crn(
             candidate,
             target_spec,
             metas,
@@ -343,36 +700,84 @@ def _evaluate_crn_gate(
             reply=teacher_reply,
             alpha=net_alpha,
             prior_k=net_prior_k,
+            leaf_top=leaf_top,
+            reply_leaf_top=reply_leaf_top,
+            mulligan_keep_cost=mulligan_keep_cost,
+            belief_mode=belief_mode,
+            registry=registry,
+            opponent_pool=opponent_pool,
         )
-        return c_wr, b_wr, delta, total, "heuristic_teacher"
+        return c_wr, b_wr, delta, total, "heuristic_teacher", paired
 
+    n_pairs = max(1, int(crn_pairs))
     pairs: list[tuple[list[int], int, list[int], int]] = []
     seeds: list[int] = []
     seats: list[int] = []
-    for i in range(max(1, int(crn_pairs))):
+    seed_meta: list[tuple[int, str, int]] = []
+    for i in range(n_pairs):
         opp = metas[i % len(metas)]
         g_seed = int(seed) + 50000 + i * 97
-        # 先手局
+        seed_meta.append((g_seed, opp.id, int(opp.class_id)))
         pairs.append((list(target_spec.cards), target_spec.class_id, list(opp.cards), opp.class_id))
         seeds.append(g_seed)
         seats.append(0)
-        # 后手局
         pairs.append((list(opp.cards), opp.class_id, list(target_spec.cards), target_spec.class_id))
         seeds.append(g_seed)
         seats.append(1)
 
     seat_arr = np.asarray(seats, dtype=np.uint8)
-    _, cand_wr = _run_batch_games(candidate, pairs, seeds, threads, target_seats=seat_arr, opponent_engine=baseline)
+    _, cand_wr, cand_scores = _run_batch_games_detailed(
+        candidate,
+        pairs,
+        seeds,
+        threads,
+        target_seats=seat_arr,
+        opponent_engine=baseline,
+    )
     if baseline is not None:
-        _, base_wr = _run_batch_games(baseline, pairs, seeds, threads, target_seats=seat_arr, opponent_engine=candidate)
-        return cand_wr, base_wr, cand_wr - base_wr, len(pairs), "baseline_ckpt"
-    return cand_wr, 1.0 - cand_wr, cand_wr - 0.5, len(pairs), "random_legal"
+        _, base_wr, base_scores = _run_batch_games_detailed(
+            baseline,
+            pairs,
+            seeds,
+            threads,
+            target_seats=seat_arr,
+            opponent_engine=candidate,
+        )
+        eval_opp = "baseline_ckpt"
+    else:
+        base_scores = [0.5] * len(cand_scores)
+        base_wr = 0.5
+        eval_opp = "random_legal"
+
+    paired_results: list[dict[str, Any]] = []
+    for i, (g_seed, opp_id, opp_cls) in enumerate(seed_meta):
+        c0 = float(cand_scores[2 * i])
+        c1 = float(cand_scores[2 * i + 1])
+        b0 = float(base_scores[2 * i])
+        b1 = float(base_scores[2 * i + 1])
+        c_mean = 0.5 * (c0 + c1)
+        b_mean = 0.5 * (b0 + b1)
+        paired_results.append(
+            {
+                "seed": int(g_seed),
+                "opponent_id": opp_id,
+                "opponent_class": opp_cls,
+                "cand_first": c0,
+                "cand_second": c1,
+                "base_first": b0,
+                "base_second": b1,
+                "cand_score": c_mean,
+                "base_score": b_mean,
+                "diff": c_mean - b_mean,
+            }
+        )
+
+    return cand_wr, base_wr, cand_wr - base_wr, len(pairs), eval_opp, paired_results
 
 
-def _measure_latency_p95(engine: LocalInferenceEngine) -> float:
+def _measure_latency_p95(engine: Any) -> float:
     obs = np.zeros((1, OBS_V3_BYTES), dtype=np.uint8)
     mask = np.ones((1, ACTION_DIM), dtype=np.bool_)
-    # Warmup
     for _ in range(5):
         engine.predict_batch(obs, mask)
     times_ms = []
@@ -390,74 +795,106 @@ def evaluate_five_gates(
     cfg: GateConfig,
 ) -> GateReport:
     """运行全套五道质检门禁，返回结构化 GateReport。"""
+    from svwb_ai.rl.model import LocalInferenceEngine
+
     ensure_bundle_loaded()
     registry = DeckRegistry.default()
     target_spec = _resolve_deck(deck_id, registry)
     metas = registry.filter_opponents(cfg.opponent_pool)
+    resolved_crn = resolve_crn_eval_params(cfg)
 
     cand_eng = LocalInferenceEngine.load(candidate_ckpt)
     base_eng = LocalInferenceEngine.load(baseline_ckpt) if baseline_ckpt is not None else None
 
-    # Gate 1: 合法性零错误
-    leg_n = max(1, int(cfg.legality_games))
-    leg_pairs = [
-        (
-            list(target_spec.cards),
-            target_spec.class_id,
-            list(metas[i % len(metas)].cards),
-            metas[i % len(metas)].class_id,
+    try:
+        # Gate 1: 合法性零错误
+        leg_n = max(1, int(cfg.legality_games))
+        leg_pairs = [
+            (
+                list(target_spec.cards),
+                target_spec.class_id,
+                list(metas[i % len(metas)].cards),
+                metas[i % len(metas)].class_id,
+            )
+            for i in range(leg_n)
+        ]
+        leg_seeds = [int(cfg.seed) + i * 31 for i in range(leg_n)]
+        leg_errors, _ = _run_batch_games(cand_eng, leg_pairs, leg_seeds, cfg.threads)
+
+        # Gate 2: 100 题确定性斩杀库
+        lethal_rate, lethal_solved, lethal_total, raw_lethal_rate = _evaluate_lethal_gate(
+            cand_eng,
+            cfg.lethal_path,
+            cfg.lethal_limit,
         )
-        for i in range(leg_n)
-    ]
-    leg_seeds = [int(cfg.seed) + i * 31 for i in range(leg_n)]
-    leg_errors, _ = _run_batch_games(cand_eng, leg_pairs, leg_seeds, cfg.threads)
 
-    # Gate 2: 100 题确定性斩杀库
-    lethal_rate, lethal_solved, lethal_total, raw_lethal_rate = _evaluate_lethal_gate(
-        cand_eng,
-        cfg.lethal_path,
-        cfg.lethal_limit,
+        # Gate 3: 仅限当前卡组专属战术考卷（绝不回退旧 120 题；无专属题标记 insufficient_evidence 且降为非阻断诊断项）
+        tac_top1, tac_regret, tac_total, tactical_status = _evaluate_tactical_gate(
+            cand_eng,
+            deck_id,
+            cfg.tactical_path,
+            cfg.tactical_limit,
+            min_items=cfg.min_tactical_items,
+            min_tactical_top1=cfg.min_tactical_top1,
+        )
+
+        # Gate 4: 同种子先后手配对 CRN 擂台 + 统计置信区间判定
+        cand_wr, base_wr, wr_delta, crn_games, eval_opp, paired_results = _evaluate_crn_gate(
+            cand_eng,
+            base_eng,
+            target_spec,
+            metas,
+            cfg.crn_pairs,
+            cfg.threads,
+            cfg.seed,
+            vs_teacher=cfg.crn_vs_teacher,
+            teacher_worlds=resolved_crn["worlds"],
+            teacher_beam=resolved_crn["beam"],
+            teacher_reply=resolved_crn["reply"],
+            net_alpha=resolved_crn["alpha"],
+            net_prior_k=resolved_crn["prior_k"],
+            leaf_top=resolved_crn["leaf_top"],
+            reply_leaf_top=resolved_crn["reply_leaf_top"],
+            mulligan_keep_cost=resolved_crn["mulligan_keep_cost"],
+            belief_mode=resolved_crn["belief_mode"],
+            registry=registry,
+            opponent_pool=cfg.opponent_pool,
+        )
+        crn_stats = compute_paired_crn_stats(
+            paired_results,
+            min_winrate_gain=cfg.min_winrate_gain,
+            min_seeds=cfg.crn_min_seeds,
+            confidence=cfg.crn_confidence,
+        )
+
+        # Gate 5: 推理延迟门禁（单步前向 P95）
+        p95_ms = _measure_latency_p95(cand_eng)
+    finally:
+        cand_eng.close()
+        if base_eng is not None:
+            base_eng.close()
+
+    # Gate 3 若为 insufficient_evidence 则降为非阻断诊断项（不误杀，也不因 Gate 3 自动放行）
+    tactical_ok = (
+        (not cfg.require_tactical_gate)
+        or tactical_status == "insufficient_evidence"
+        or tac_top1 >= cfg.min_tactical_top1
     )
-
-    # Gate 3: 120 题战术抉择考卷
-    tac_top1, tac_regret, tac_total = _evaluate_tactical_gate(
-        cand_eng,
-        deck_id,
-        cfg.tactical_path,
-        cfg.tactical_limit,
-    )
-
-    # Gate 4: 同种子配对擂台（无 baseline 时默认与纯启发式 Teacher 实打，绝不再刷随机对手）
-    cand_wr, base_wr, wr_delta, crn_games, eval_opp = _evaluate_crn_gate(
-        cand_eng,
-        base_eng,
-        target_spec,
-        metas,
-        cfg.crn_pairs,
-        cfg.threads,
-        cfg.seed,
-        vs_teacher=cfg.crn_vs_teacher,
-        teacher_worlds=cfg.crn_teacher_worlds,
-        teacher_beam=cfg.crn_teacher_beam,
-        teacher_reply=cfg.crn_teacher_reply,
-        net_alpha=cfg.crn_net_alpha,
-        net_prior_k=cfg.crn_net_prior_k,
-    )
-
-    # Gate 5: 推理延迟门禁（单步前向 P95）
-    p95_ms = _measure_latency_p95(cand_eng)
+    # Gate 4 严格按配对统计置信下界 > 增益门槛判定，0 增益或样本不足绝不放行
+    crn_ok = (not cfg.require_winrate_gain) or (crn_stats["verdict"] == "pass")
 
     passed = (
         leg_errors <= cfg.max_legality_errors
         and lethal_rate >= cfg.min_lethal_pass_rate
         and p95_ms <= cfg.max_inference_ms
-        and (not cfg.require_tactical_gate or tac_top1 >= cfg.min_tactical_top1)
-        and (not cfg.require_winrate_gain or wr_delta >= cfg.min_winrate_gain)
+        and tactical_ok
+        and crn_ok
     )
 
-    cand_eng.close()
-    if base_eng is not None:
-        base_eng.close()
+    config_fingerprint = dict(resolved_crn)
+    config_fingerprint["eval_opponent"] = eval_opp
+    config_fingerprint["tactical_gate_required"] = bool(cfg.require_tactical_gate)
+    config_fingerprint["winrate_gate_required"] = bool(cfg.require_winrate_gain)
 
     return GateReport(
         deck_id=deck_id,
@@ -479,5 +916,18 @@ def evaluate_five_gates(
             "raw_policy_lethal_rate": float(raw_lethal_rate),
             "eval_opponent": eval_opp,
             "opponent_pool": str(cfg.opponent_pool),
+            "tactical_status": tactical_status,
+            "games_per_arm": int(crn_stats["games_per_arm"]),
+            "num_seeds": int(crn_stats["num_seeds"]),
+            "mean_diff": float(crn_stats["mean_diff"]),
+            "std_diff": float(crn_stats["std_diff"]),
+            "se_diff": float(crn_stats["se_diff"]),
+            "ci95_low": float(crn_stats["ci95_low"]),
+            "ci95_high": float(crn_stats["ci95_high"]),
+            "ci_method": str(crn_stats["ci_method"]),
+            "verdict": str(crn_stats["verdict"]),
+            "crn_stats": crn_stats,
+            "paired_results": paired_results,
+            "config_fingerprint": config_fingerprint,
         },
     )

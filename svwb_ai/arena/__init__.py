@@ -6,17 +6,23 @@ from typing import TYPE_CHECKING, Any
 
 from svwb_ai.arena.client import (
     DEFAULT_ARENA_BASE_URL,
+    ArenaAmbiguousSubmit,
     ArenaApiError,
+    ArenaAuthError,
+    ArenaHttpError,
+    ArenaNetworkError,
+    Idempotency,
     SvAiArenaClient,
 )
 
 if TYPE_CHECKING:
-    from svwb_ai.arena.live_bot import ArenaGameResult, ArenaLiveBot
+    from svwb_ai.arena.live_bot import ArenaGameResult, ArenaLiveBot, BotMetrics
     from svwb_ai.arena.replay_dataset import (
         DEFAULT_REPLAY_NPZ_PATH,
         ReplayHarvestStats,
         harvest_s11_replay_dataset,
     )
+    from svwb_ai.arena.series import SeriesSummary, run_series
     from svwb_ai.arena.state_bridge import (
         ArenaStateBridge,
         ReplayHistoryTracker,
@@ -39,17 +45,24 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ARENA_CLASS_MAP",
+    "ArenaAmbiguousSubmit",
     "ArenaApiError",
+    "ArenaAuthError",
     "ArenaDeckEntry",
     "ArenaGameResult",
+    "ArenaHttpError",
     "ArenaLiveBot",
+    "ArenaNetworkError",
     "ArenaReplaySummary",
     "ArenaStateBridge",
+    "BotMetrics",
     "DEFAULT_ARENA_BASE_URL",
     "DEFAULT_REPLAY_NPZ_PATH",
     "DEFAULT_SNAPSHOT_PATH",
+    "Idempotency",
     "ReplayHarvestStats",
     "ReplayHistoryTracker",
+    "SeriesSummary",
     "SvAiArenaClient",
     "UnsupportedArenaStateError",
     "assert_season_11",
@@ -59,6 +72,7 @@ __all__ = [
     "is_season_11_payload",
     "map_swb_action_to_arena_submit",
     "recover_replay_action",
+    "run_series",
     "spectate_frame_to_live_spec",
     "sync_arena_s11",
 ]
@@ -93,6 +107,12 @@ _REPLAY_EXPORTS = {
 _BOT_EXPORTS = {
     "ArenaGameResult",
     "ArenaLiveBot",
+    "BotMetrics",
+}
+
+_SERIES_EXPORTS = {
+    "SeriesSummary",
+    "run_series",
 }
 
 
@@ -113,4 +133,8 @@ def __getattr__(name: str) -> Any:
         from svwb_ai.arena import live_bot
 
         return getattr(live_bot, name)
+    if name in _SERIES_EXPORTS:
+        from svwb_ai.arena import series
+
+        return getattr(series, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

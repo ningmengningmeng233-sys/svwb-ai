@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import hashlib
 import json
 from pathlib import Path
@@ -48,14 +49,27 @@ def register_and_build_job(
     select_best: bool = True,
     opponent_pool: str = "all",
     sparring_ckpt: Path | str | None = None,
+    *,
+    extra_train_decks: Sequence[str] | None = None,
+    run_id: str | None = None,
+    seed: int = 2026,
+    outbox_dir: Path | str | None = None,
+    sparring_games: int | None = None,
+    sparring_sha256: str | None = None,
+    min_replay_samples: int = 1,
+    resume: bool = True,
+    crn_eval_mode: str = "standard",
 ) -> tuple[str, dict[str, Any], Path]:
-    """解析内置 ID 或任意卡组码，写入 custom_decks.json 并生成 Colab 训练配置 JSON。"""
+    """解析内置 ID 或任意卡组码，写入 custom_decks.json 并生成单一完整 Colab 任务配置 JSON。"""
     registry = DeckRegistry.default()
     cleaned = deck_arg.strip()
+    if not cleaned:
+        raise ValueError("--deck 不能为空")
 
     aces = registry.ace_decks()
     metas = {m.id: m for m in registry.meta_archetypes()}
-    if cleaned in aces or cleaned in metas:
+    existing_custom_ids = {str(d.get("id", "")) for d in _load_custom_decks(Path(custom_decks_file))}
+    if cleaned in aces or cleaned in metas or cleaned in existing_custom_ids:
         deck_id = cleaned
     else:
         class_id, cards = decode_any_deckcode(cleaned)
@@ -99,6 +113,15 @@ def register_and_build_job(
         select_best=bool(select_best),
         opponent_pool=opponent_pool,
         sparring_ckpt=sparring_ckpt,
+        extra_train_decks=extra_train_decks,
+        run_id=run_id,
+        seed=seed,
+        outbox_dir=outbox_dir,
+        sparring_games=sparring_games,
+        sparring_sha256=sparring_sha256,
+        min_replay_samples=min_replay_samples,
+        resume=resume,
+        crn_eval_mode=crn_eval_mode,
     )
     cfg_path = (
         Path(out_config_path)
@@ -115,6 +138,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--deck", required=True, help="内置卡组 ID 或任意格式卡组码（BYD1/国服/链接/JSON）")
     parser.add_argument("--name", default=None, help="自定义卡组名称")
     parser.add_argument("--preset", choices=("full", "fast"), default="full", help="训练算力预设")
+    parser.add_argument(
+        "--extra-train-decks",
+        default="",
+        help="逗号分隔的联合训练同职业变体卡组 ID 列表",
+    )
+    parser.add_argument("--run-id", default=None, help="显式指定 run_id（留空自动生成唯一 ID）")
+    parser.add_argument("--seed", type=int, default=2026, help="随机种子")
+    parser.add_argument("--outbox-dir", default=None, help="远端 outbox 持久化目录")
     parser.add_argument(
         "--custom-decks-file",
         default=str(DEFAULT_CUSTOM_DECKS_PATH),
@@ -133,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--arena-bc-weight", type=float, default=None)
     parser.add_argument("--arena-min-rating", type=int, default=None)
+    parser.add_argument("--min-replay-samples", type=int, default=1)
     parser.add_argument("--no-cosine-lr", action="store_true", help="关闭余弦退火学习率")
     parser.add_argument("--no-select-best", action="store_true", help="关闭最佳检查点择优")
     parser.add_argument(
@@ -146,8 +178,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="显式指定陪练网检查点路径（例如 models/sparring_net_rotation_s11/model.pt）",
     )
+    parser.add_argument("--sparring-games", type=int, default=None)
+    parser.add_argument("--sparring-sha256", default=None)
+    parser.add_argument("--no-resume", action="store_true", help="生成命令时不附加 --resume")
+    parser.add_argument(
+        "--crn-eval-mode",
+        choices=("standard", "deployment"),
+        default="standard",
+        help="门禁 CRN 对打配置模式",
+    )
     args = parser.parse_args(argv)
 
+    extra_ids = [d.strip() for d in str(args.extra_train_decks or "").split(",") if d.strip()]
     deck_id, _job_cfg, cfg_path = register_and_build_job(
         deck_arg=args.deck,
         custom_name=args.name,
@@ -162,6 +204,15 @@ def main(argv: list[str] | None = None) -> int:
         select_best=not bool(args.no_select_best),
         opponent_pool=args.opponent_pool,
         sparring_ckpt=args.sparring_ckpt,
+        extra_train_decks=extra_ids,
+        run_id=args.run_id,
+        seed=int(args.seed),
+        outbox_dir=args.outbox_dir,
+        sparring_games=args.sparring_games,
+        sparring_sha256=args.sparring_sha256,
+        min_replay_samples=int(args.min_replay_samples),
+        resume=not bool(args.no_resume),
+        crn_eval_mode=args.crn_eval_mode,
     )
     print(f"已就绪卡组 `{deck_id}`，Colab 训练任务配置已写入：{cfg_path}")
     return 0

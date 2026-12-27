@@ -19,6 +19,7 @@ __pycache__/
 models/*.pt
 models/*.onnx
 logs/
+runs/
 *.log
 .DS_Store
 Thumbs.db
