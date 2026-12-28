@@ -27,3 +27,5 @@ Thumbs.db
 # Colab binary model weights (keep eval_report.json tracked)
 models/**/*.pt
 models/**/*.onnx
+models/.pointers/
+models/**/manifest.json

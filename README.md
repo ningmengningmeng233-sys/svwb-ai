@@ -1,73 +1,123 @@
 # svwb-ai
 
-影之诗：超凡世界（SVWB）双端高智力 AI 参谋、SV AiRENA 实盘对战与全自动代打工程仓库。
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-orange.svg)](LICENSE)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](pyproject.toml)
+[![Rust Engine](https://img.shields.io/badge/Rust-swb--core-black.svg)](vendor/swb-core/Cargo.toml)
 
-- **深度审查索引**：[AUDIT_MAP.md](AUDIT_MAP.md)（完整模块地图 + 已核实 Bug/性能热点清单）
-- **模型资产总表**：[models/INDEX.md](models/INDEX.md)（9 套通过模型、5+1 套纯搜保护模型、2 套待训榜首王牌、2 套陪练网、6 份归档报告）
+影之诗：超凡世界（Shadowverse: Worlds Beyond / SVWB）**AI 搜索与强化学习训练框架**，覆盖 Rust 高性能模拟器引擎、非对称实体注意力网络（V5）、Colab 断点续训流水线、SV AiRENA 实盘对战桥接、统计门禁评估及本地只读参谋工具。
+
+> **开源非商用声明（Noncommercial License）**
+> 本项目原创代码采用 **[PolyForm Noncommercial License 1.0.0](LICENSE)** 协议开源：**允许个人学习、学术研究、非营利技术交流、修改与非商业分发；严禁任何形式的商业用途、付费售卖、商业代打服务或闭源商用集成。**
+>
+> **免责声明**：本项目仅用于游戏 AI 算法（搜索、强化学习、不完全信息博弈）研究与 SV AiRENA 开放对战平台实验，与 Cygames 及游戏官方无任何关联。请遵守各平台服务条款，因不当使用引发的一切后果由使用者自行承担。
+
+---
+
+## 快速导航
+
+- **模块地图与工程审查索引**：[AUDIT_MAP.md](AUDIT_MAP.md)
+- **模型评测报告总表**：[models/INDEX.md](models/INDEX.md)（10 套过审模型配置与统计报告，二进制权重 `.pt`/`.onnx` 体积较大未入库，可通过本项目流水线复现训练）
 
 ## 核心能力
 
-- **Rust 规则与搜索内核（`vendor/swb-core` → `svwb_ai/swb_core.pyd`）**：已覆盖 **997 张卡牌**（含 15 张 Set-10011 `111xxxxx` 卡，距 `vocab_size=1024` 尚余 27 槽位）、`obs_v3`（1024B）、`oracle`（256B）、`action-112-v2` 与多线程 `BatchEnv` / `Teacher` / `NetServer`。
-- **16 套王牌与赛制隔离对手池（`data/decks/`）**：`ace_decks.json` 注册 16 套王牌，`meta_archetypes.json` 收录 64 套构筑（`rotation_s11` 31 套 / `unlimited` 75 套）。
-- **SV AiRENA S11 实盘桥接（`svwb_ai/arena/`）**：支持 OpenAPI 实时对战、排行榜与复盘同步、`24,764` 条全明牌高分复盘库（`arena_s11_replays.npz`）及三层未知卡防御。
-- **V5 强化学习与 Colab 流水线（`svwb_ai/rl/`, `svwb_ai/colab_pipeline/`）**：`EntityActionNet`（支持离散手牌费用/增幅/可用性嵌入）、蒸馏 + PPO/Hard-PFSP 联赛、五道黄金门禁与 Colab 一键打包远端训练。
-- **双端零注入感知 / 悬浮窗 / 自动托管（`svwb_ai/{observer,overlay,actuator,missions,web}/`）**：纯外部 `ReadProcessMemory` 动态 IL2CPP 反射 + 本地 `MasterMemory` 解码（支持国服高清版与 Steam 国际服）、Windows 原生置顶穿透悬浮窗、闭环拟人执行器、每日任务与刷宝箱调度器、本地 `127.0.0.1:8765` Web 控制台与远程大脑 HTTP API。
+- **Rust 规则与搜索内核（`vendor/swb-core` → `svwb_ai/swb_core`）**：
+  - 覆盖 **997 张卡牌**（含 15 张 Set-10011 新包核心卡），提供 `obs_v3`（1024B）、`oracle`（256B）、`action-112-v2` 动作空间与多线程 `BatchEnv` / `Teacher`（束搜索 + 确定性斩杀求解 + 信念世界采样）/ `NetServer`。
+- **16 套王牌构筑与赛制隔离对手池（`data/decks/`）**：
+  - `ace_decks.json` 注册 16 套王牌，`meta_archetypes.json` 收录 64 套天梯原型，支持 `rotation_s11` / `unlimited` 赛制严格隔离。
+- **SV AiRENA S11 实盘对战与复盘采集（`svwb_ai/arena/`）**：
+  - 连接池幂等分级重试、断点续打连战编排（`svwb_ai.arena.series`）、4-bit 换牌位掩码映射、日文片假名纹章自动识别（含 233 张 S11 日文卡名表 `data/arena_jp_card_names.json`）、三层未知卡防御与全明牌复盘采集器（`arena_s11_replays.npz`，300 局 27,562 条高分样本）。
+- **V5 强化学习训练与严苛统计门禁（`svwb_ai/rl/`, `svwb_ai/colab_pipeline/`）**：
+  - `EntityActionNet`（支持离散手牌费用/魔力增幅/可用性嵌入）、Teacher + Arena 混合蒸馏、PPO / Hard-PFSP 联赛、阶段级 SHA-256 原子断点续训（`--resume`）、五道门禁（含部署级配对 CRN 95% Student-t 置信区间统计检验，拒绝 0 增益放行）。
+- **本地只读参谋工具与 Web 控制台（`svwb_ai/{observer,overlay,actuator,missions,web}/`）**：
+  - 外部只读内存感知、本地 `MasterMemory` 解析、Windows 置顶穿透参谋悬浮窗、本地 `127.0.0.1:8765` Web 控制台及远程大脑 HTTP API。
+
+## 实盘与评测参考（2026-12-28）
+
+- **全仓自动化测试**：Rust 引擎测试 `17/17` + Python 回归测试 `221` 项覆盖核心训练、门禁、路由与实盘桥接。
+- **SV AiRENA S11 实盘 80 局压测（4 套王牌 × 20 局，0 崩溃 / 0 换牌回退 / 0 409-400 报错）**：
+  - 凯尔贝洛斯梦魇（`r_nightmare_cerb_s11`，纯搜索）：`12 胜 8 负`（`60.0%`，先手 `6-0`，均步耗 `799 ms`）
+  - 人偶造物鱼（`r_portal_af1950_s11`，纯搜索）：`11 胜 9 负`（`55.0%`，0 未知卡局 `62.5%`，均步耗 `965 ms`）
+  - 奇美拉土法（`r_witch_chimera2005_s11`，部署模式 200 局门禁 `+9.5%` / 95% CI `[+2.35%, +16.65%]` 通关）：天梯 `7 胜 13 负`（`35.0%`）
+  - 奥契丝人灭鱼（`r_portal_orchis_s11`）：天梯 `6 胜 14 负`（`30.0%`，日志定位到人灭融合二级选项待完善）
 
 ## 目录结构
 
 ```text
 svwb-ai/
-├─ AUDIT_MAP.md                 # 全仓模块地图与已核实缺陷/性能审查热点
-├─ README.md                    # 项目总览与常用命令
+├─ LICENSE                      # PolyForm Noncommercial License 1.0.0（开源非商用）
+├─ README.md                    # 项目总览与快速开始
+├─ AUDIT_MAP.md                 # 全仓模块地图与工程审查索引
 ├─ pyproject.toml               # Python 3.12 包配置与 pytest 设置
 ├─ svwb_ai/
-│  ├─ arena/                    # SV AiRENA OpenAPI 客户端、实盘 Bot、状态双向桥与复盘采集
+│  ├─ arena/                    # SV AiRENA OpenAPI 客户端、实盘连打编排、状态双向桥与复盘采集
 │  ├─ brain/                    # BrainRouter 路由、贝叶斯对手画像与远程大脑客户端
 │  ├─ cards/                    # 异画 ID 归一化与中文卡名映射
-│  ├─ colab_pipeline/           # Colab 源码打包校验与远端训练工作器
+│  ├─ colab_pipeline/           # Colab 源码打包、原子 outbox 断点续训与远端工作器
 │  ├─ decks/                    # 双端卡组码编解码与牌组注册表
-│  ├─ observer/                 # 双端零注入 IL2CPP 反射、MasterMemory 解析与记账状态机
-│  ├─ overlay/                  # Windows 原生置顶穿透影子参谋悬浮窗
-│  ├─ actuator/                 # 16:9 坐标映射、拟人鼠标与闭环安全执行器
-│  ├─ missions/                 # 每日任务调度器、刷宝箱钩子与零 OCR 大厅驱动
-│  ├─ rl/                       # EntityActionNet、蒸馏、PPO/PFSP 联赛与五道门禁
-│  ├─ web/                      # 本地 8765 控制台服务与静态前端
-│  ├─ run_advisor.py            # 真机参谋 / Web 台 / 托管总入口 CLI
-│  └─ train_deck.py             # 卡组码注册与 Colab 任务配置生成 CLI
-├─ vendor/swb-core/             # Rust 底层模拟器与搜索引擎（data/bundle.json = 997 卡）
-├─ data/                        # 卡牌映射、IL2CPP Schema、基准题库与 S11 牌组/复盘数据
-├─ models/                      # 17 个模型目录（INDEX.md + _archive_reports/；二进制权重 gitignore）
-├─ tests/                       # 19 个 pytest 测试文件
-└─ .agents/specs/               # 历史阶段验收契约文档
+│  ├─ rl/                       # EntityActionNet、混合蒸馏、PPO/PFSP 联赛与统计门禁
+│  ├─ observer/                 # 双端只读感知器与对局事件记账状态机
+│  ├─ overlay/                  # Windows 置顶穿透参谋悬浮窗
+│  ├─ actuator/                 # 16:9 坐标映射与闭环执行器
+│  ├─ missions/                 # 每日任务调度与大厅驱动
+│  ├─ web/                      # 本地 Web 控制台与静态前端
+│  ├─ utils/                    # 原子 I/O 与安全权重加载工具
+│  ├─ run_advisor.py            # 参谋 / Web 控制台总入口 CLI
+│  └─ train_deck.py             # 卡组注册与训练任务清单生成 CLI
+├─ tools/colab_guard.py         # 本地非阻塞 Colab 巡检与增量备份守护工具
+├─ vendor/swb-core/             # Rust 底层模拟器与搜索引擎（MIT License，997 卡）
+├─ data/                        # 卡牌映射、S11 日文卡名表、题库与高分复盘数据
+├─ models/                      # 模型评测报告与总表索引（.pt/.onnx 权重不入库）
+└─ tests/                       # 完整自动化回归测试套件
 ```
 
-## 常用命令（Windows PowerShell）
+## 快速开始
 
-### 1. 编译 Rust 底层引擎
+### 1. 环境准备
+- Python `>= 3.12`（推荐安装 `pip install -e .` 及 `torch`、`onnx`、`onnxruntime`、`pytest`）
+- Rust 工具链（`cargo`，用于编译 `vendor/swb-core` Python 扩展）
+
+### 2. 编译 Rust 底层引擎
+**Windows (PowerShell)**：
 ```powershell
-. 'F:\AI\tools\rust\env.ps1'
-$env:PYO3_PYTHON = 'C:\Users\Janson\AppData\Local\Programs\Python\Python312\python.exe'
-cargo build --manifest-path vendor/swb-core/Cargo.toml --profile dev-search --features python-numpy
-$tdir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'vendor/swb-core/target' }
-Copy-Item (Join-Path $tdir 'dev-search\swb_core.dll') svwb_ai/swb_core.pyd -Force
+$env:PYO3_PYTHON = (Get-Command python).Source
+cargo build --manifest-path vendor/swb-core/Cargo.toml --release --features python-numpy
+Copy-Item vendor/swb-core/target/release/swb_core.dll svwb_ai/swb_core.pyd -Force
 ```
 
-### 2. 全量测试
-```powershell
+**Linux / Colab**：
+```bash
+cargo build --manifest-path vendor/swb-core/Cargo.toml --release --features python-numpy
+cp vendor/swb-core/target/release/libswb_core.so svwb_ai/swb_core.so
+```
+
+### 3. 运行测试
+```bash
+# Python 回归测试
 python -m pytest -q
-# 可选：Rust 引擎测试
-. 'F:\AI\tools\rust\env.ps1'
-cargo test --manifest-path vendor/swb-core/Cargo.toml --profile dev-search
+
+# Rust 核心与 PyO3 测试
+cargo test --manifest-path vendor/swb-core/Cargo.toml --locked
+cargo test --manifest-path vendor/swb-core/Cargo.toml --locked --features python-numpy
 ```
 
-### 3. SV AiRENA 演练 / 实盘
-```powershell
-python -m svwb_ai.arena.live_bot --deck-id r_portal_orchis_s11 --dry-run
-python -m svwb_ai.arena.sync_arena --help
-```
+### 4. SV AiRENA 实战与训练
+```bash
+# 演练单帧（零写入）
+python -m svwb_ai.arena.live_bot --deck-id r_portal_af1950_s11 --dry-run
 
-### 4. 启动本地参谋控制台与悬浮窗
-```powershell
-python -m svwb_ai.run_advisor --help
+# 正式多局天梯连打（通过环境变量 SV_ARENA_API_KEY 或 --api-key-file 提供密钥）
+python -m svwb_ai.arena.series \
+  --agent-index 6 \
+  --deck-id r_portal_af1950_s11 \
+  --games 5 \
+  --threads 4 \
+  --out-jsonl logs/run.jsonl
+
+# 生成训练任务清单
 python -m svwb_ai.train_deck --help
 ```
+
+## 致谢与第三方许可
+
+- 本项目 `vendor/swb-core/` 目录下的 Rust 对局模拟器与搜索基础衍生自开源项目 **SWB-RL / swb-core**，保留其原始 **MIT License**（详见 [vendor/swb-core/LICENSE](vendor/swb-core/LICENSE)）。
+- 其余原创训练流水线、神经网络架构、统计门禁、SV AiRENA 桥接与本地工具代码均依据根目录 **[LICENSE](LICENSE)**（PolyForm Noncommercial License 1.0.0）发布，严禁商用。

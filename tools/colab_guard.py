@@ -57,8 +57,16 @@ from svwb_ai.colab_pipeline.orchestrator import (  # noqa: E402
     verify_outbox_stage,
 )
 
-DEFAULT_MCP_CONFIG_PATH = Path(
-    r"C:\Users\Janson\AppData\Roaming\AGY Lab\gemini\config\plugins\colab-monitor\mcp_config.json"
+DEFAULT_MCP_CONFIG_PATH = (
+    Path.home()
+    / "AppData"
+    / "Roaming"
+    / "AGY Lab"
+    / "gemini"
+    / "config"
+    / "plugins"
+    / "colab-monitor"
+    / "mcp_config.json"
 )
 
 

@@ -5,8 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "svwb-ai"
 version = "0.1.0"
-description = "影之诗：超凡世界（SVWB）双端高智力 AI 参谋与代打系统"
+description = "Shadowverse: Worlds Beyond (SVWB) AI search, RL training & SV AiRENA framework (Noncommercial)"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=1.26",
