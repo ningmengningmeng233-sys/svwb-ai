@@ -536,6 +536,83 @@ def _map_board_entry(
     return unit_dict
 
 
+_DEFAULT_JP_CARD_NAMES_PATH = Path(__file__).resolve().parents[2] / "data" / "arena_jp_card_names.json"
+
+
+@lru_cache(maxsize=2)
+def _load_default_jp_card_names(path_str: str = str(_DEFAULT_JP_CARD_NAMES_PATH)) -> dict[str, int]:
+    """加载离线 S11 日文卡名 -> cardId 映射表（缺失或损坏时静默回退为空表）。"""
+    path = Path(path_str)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+    mapping = raw.get("jp_to_id") if isinstance(raw, dict) else None
+    if not isinstance(mapping, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in mapping.items():
+        if isinstance(k, str) and k.strip():
+            iv = _as_strict_int(v)
+            if iv is not None and 10_000_000 <= iv <= 99_999_999:
+                out[k.strip()] = iv
+    return out
+
+
+def _harvest_card_names_from_payload(payload: Any, dst: dict[str, int]) -> None:
+    """从实时对局状态帧中增量采集可见卡牌的 `(name, cardId)` 映射，供纹章与动作描述反查。"""
+    if isinstance(payload, dict):
+        cid = _as_strict_int(payload.get("cardId"))
+        if cid is None:
+            cid = _as_strict_int(payload.get("card_id"))
+        raw_name = payload.get("name") or payload.get("cardName")
+        if cid is not None and 10_000_000 <= cid <= 99_999_999 and isinstance(raw_name, str):
+            nm = raw_name.strip()
+            if nm and nm not in dst:
+                dst[nm] = cid
+        for v in payload.values():
+            if isinstance(v, (dict, list)):
+                _harvest_card_names_from_payload(v, dst)
+    elif isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, (dict, list)):
+                _harvest_card_names_from_payload(item, dst)
+
+
+def _parse_mulligan_option_id(option_id: str) -> list[int] | None:
+    """解析 `swb_core` 换牌选项 ID -> 要重抽的手牌下标列表（升序 `0..3`）。
+
+    支持：
+    - Rust `swb_core` 原生 4-bit 位掩码 `mulligan:0`..`mulligan:15`（`bit i == 1` 表示更换第 `i` 张）；
+    - 兼容字面 `mulligan:none` / `mulligan:`（全留 `[]`）及逗号索引 `mulligan:0,2`。
+    """
+    oid = str(option_id or "").strip()
+    if not oid.startswith("mulligan:"):
+        return None
+    rest = oid.split(":", 1)[1].strip()
+    if not rest or rest == "none":
+        return []
+    if "," in rest:
+        indices: list[int] = []
+        for tok in rest.split(","):
+            tok_s = tok.strip()
+            if not tok_s.isdigit():
+                return None
+            idx = int(tok_s)
+            if not (0 <= idx < 4):
+                return None
+            if idx not in indices:
+                indices.append(idx)
+        return sorted(indices)
+    if rest.isdigit():
+        mask = int(rest)
+        if 0 <= mask < 16:
+            return [i for i in range(4) if (mask & (1 << i)) != 0]
+    return None
+
+
 def _map_crests(
     raw_crests: list[Any],
     meta: _BundleMeta,
@@ -570,7 +647,7 @@ def _map_crests(
 
         # 2. 通过日文/中文源卡名或显式 sourceCardId 反查 source_card_id
         stripped_name = raw_name
-        for pfx in ("紋章：", "纹章：", "紋章:", "纹章:"):
+        for pfx in ("クレスト：", "クレスト:", "紋章：", "纹章：", "紋章:", "纹章:", "Crest：", "Crest:"):
             if stripped_name.startswith(pfx):
                 stripped_name = stripped_name[len(pfx) :].strip()
                 break
@@ -1455,8 +1532,11 @@ def recover_replay_action(
     atype = str(log_entry.get("actionType") or "").strip().lower()
     raw_desc = str(log_entry.get("description") or "").strip()
 
-    # 0. 待决子选择（如调用方已在融合/目标选择上步进了主动作后继续恢复确定性子选择）
-    if all((CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE) or (GRAVEYARD_SLOT_OFFSET <= a < MODE_PLAY_OFFSET) for a in legal):
+    # 0. 待决子选择（排除开局 mulligan 换牌阶段，避免 45..60 换牌选项被提前截胡）
+    if atype != "mulligan" and all(
+        (CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE) or (GRAVEYARD_SLOT_OFFSET <= a < MODE_PLAY_OFFSET)
+        for a in legal
+    ):
         return _recover_pending_subchoice(game, legal_list, raw_desc, hand_t, board_t, opp_board_t, lookup)
 
     # 1. 结束回合
@@ -1470,7 +1550,7 @@ def recover_replay_action(
                 if CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE:
                     d = _describe_action_dict(game, a)
                     oid = str((d.get("option") or {}).get("option_id") or "")
-                    if oid in ("mulligan:", "mulligan:none") or oid.endswith(":none"):
+                    if _parse_mulligan_option_id(oid) == []:
                         return a
             return CHOICE_OFFSET if CHOICE_OFFSET in legal else None
         m_cnt = _MULLIGAN_COUNT_RE.search(raw_desc)
@@ -1481,12 +1561,11 @@ def recover_replay_action(
                 if _as_int(hand_t[i].get("cardId"), -1) != _as_int(hand_next[i].get("cardId"), -2)
             ]
             if len(changed) == k_swapped:
-                want_csv = ",".join(str(i) for i in changed)
                 for a in sorted(legal):
                     if CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE:
                         d = _describe_action_dict(game, a)
                         oid = str((d.get("option") or {}).get("option_id") or "")
-                        if oid == f"mulligan:{want_csv}":
+                        if _parse_mulligan_option_id(oid) == changed:
                             return a
         return None
 
@@ -2057,7 +2136,9 @@ def _format_submit_from_legal(
     if atype == "mulligan":
         ret = override_return_indices
         if ret is None:
-            raw_ch = la.get("choices")
+            raw_ch = la.get("returnIndices")
+            if raw_ch is None:
+                raw_ch = la.get("choices")
             if isinstance(raw_ch, list):
                 parsed_ret: list[int] = []
                 for x in raw_ch:
@@ -2337,23 +2418,40 @@ def map_swb_action_to_arena_submit(
     # 1. Mulligan 换牌阶段
     mulligan_las = [la for la in valid_las if la.get("actionType") == "mulligan"]
     if mulligan_las:
-        ret_indices: list[int] = []
+        ret_indices: list[int] | None = None
         if CHOICE_OFFSET <= aid < GRAVEYARD_PREV_PAGE:
             d = _describe_action_dict(game, aid)
             oid = str((d.get("option") or {}).get("option_id") or "")
-            if oid.startswith("mulligan:"):
-                rest = oid.split(":", 1)[1].strip()
-                if rest and rest != "none":
-                    ret_indices = sorted(_as_int(tok) for tok in rest.split(",") if tok.strip().isdigit())
-        for la in mulligan_las:
-            la_ch = sorted(_as_int(x) for x in (la.get("choices") or []))
-            if la_ch == ret_indices:
-                req = _safe_format(la, override_return_indices=ret_indices)
-                if req is not None:
-                    return req
-        # 若 legalActions 仅给单条通用 mulligan 模板，直接携带合法的 0..3 子集
-        if all(0 <= idx < 4 for idx in ret_indices) and len(mulligan_las) == 1 and mulligan_las[0].get("choices") is None:
-            return {"expectedSeq": expected_seq, "actionType": "mulligan", "returnIndices": ret_indices}
+            ret_indices = _parse_mulligan_option_id(oid)
+        if ret_indices is not None and all(0 <= idx < 4 for idx in ret_indices):
+            for la in mulligan_las:
+                raw_la_ret = la.get("returnIndices")
+                if raw_la_ret is None:
+                    raw_la_ret = la.get("choices")
+                if isinstance(raw_la_ret, list):
+                    la_ch = sorted(
+                        ix for ix in (_as_strict_int(x) for x in raw_la_ret) if ix is not None
+                    )
+                    if la_ch == ret_indices:
+                        req = _safe_format(la, override_return_indices=ret_indices)
+                        if req is not None:
+                            return req
+            # 若 legalActions 仅给单条通用 mulligan 模板（returnIndices/choices 为 None、[] 或全集 [0,1,2,3]），直接携带合法的 0..3 子集
+            if len(mulligan_las) == 1:
+                la0 = mulligan_las[0]
+                raw0 = la0.get("returnIndices") if la0.get("returnIndices") is not None else la0.get("choices")
+                is_template = raw0 is None or (
+                    isinstance(raw0, list)
+                    and (
+                        len(raw0) == 0
+                        or sorted(
+                            ix for ix in (_as_strict_int(x) for x in raw0) if ix is not None
+                        )
+                        == [0, 1, 2, 3]
+                    )
+                )
+                if is_template:
+                    return {"expectedSeq": expected_seq, "actionType": "mulligan", "returnIndices": ret_indices}
         _note_fallback("mulligan_default_first")
         return _format_submit_from_legal(expected_seq, mulligan_las[0])
 
@@ -2628,6 +2726,7 @@ class ArenaStateBridge:
         self.bundle_path = Path(bundle_path).resolve()
         self._meta = _get_bundle_meta(str(self.bundle_path))
         self.card_name_lookup: dict[str, int] = dict(self._meta.cn_name_to_id)
+        self.card_name_lookup.update(_load_default_jp_card_names())
         if card_name_lookup:
             self.card_name_lookup.update(card_name_lookup)
         self.unknown_cards_seen: dict[int, dict[str, Any]] = {}
@@ -2683,6 +2782,7 @@ class ArenaStateBridge:
         strict_cards: bool = False,
         seed: int = 0,
     ) -> tuple[swb_core.Game, dict[str, Any]]:
+        _harvest_card_names_from_payload(state_resp.get("battle"), self.card_name_lookup)
         spec = game_state_to_live_spec(
             state_resp,
             own_deck_cards=own_deck_cards,
