@@ -7,6 +7,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+import threading
 from typing import Any
 
 from svwb_ai import swb_core
@@ -16,6 +17,8 @@ from svwb_ai.observer.il2cpp_readonly import (
     RawFieldCard,
     RawPlayerSnapshot,
 )
+from svwb_ai.observer.opponent_hand import OpponentHandLedger
+from svwb_ai.observer.replay_timeline import ReplayTimelineScanner
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,9 +82,17 @@ class MatchLedger:
         self._last_phase: str = ""
         self._me = _SideTracker()
         self._opp = _SideTracker()
+        self._lock = threading.RLock()
         self._last_idle_live_spec: dict[str, Any] | None = None
         self._last_snapshot: LedgerSnapshot | None = None
         self._shadow_game: Any = None
+        self.opp_hand_ledger = OpponentHandLedger(normalizer=self.normalizer)
+        self.replay_timeline = ReplayTimelineScanner(normalizer=self.normalizer)
+
+    def latest_snapshot(self) -> LedgerSnapshot | None:
+        """线程安全只读访问最近一帧记账快照，供 HTTP 与多浮窗并发读取。"""
+        with self._lock:
+            return self._last_snapshot
 
     @classmethod
     def for_test(
@@ -126,6 +137,8 @@ class MatchLedger:
         self.in_popup_shadow_mode = False
         self.desync_need_cancel = False
         self.desync_reason = None
+        self.opp_hand_ledger.reset()
+        self.replay_timeline.reset()
 
     def _is_fresh_mulligan(self, frame: RawBattleFrame) -> bool:
         return frame.phase == "mulligan" or (
@@ -448,32 +461,43 @@ class MatchLedger:
             self.step_shadow(int(frame.observed_action))
 
     def ingest_frame(self, frame: RawBattleFrame) -> LedgerSnapshot:
-        """吞入一帧经防撕裂校验的 RawBattleFrame 并输出记账快照。"""
-        self._update_match_lifecycle(frame)
-        me_dict = self._process_side(
-            frame.me, self._me, is_me=True, turn=frame.turn
-        )
-        opp_dict = self._process_side(
-            frame.opp, self._opp, is_me=False, turn=frame.turn
-        )
-        live_spec = self._build_live_spec(frame, me_dict, opp_dict)
-        self._handle_popup_shadow(frame, live_spec)
+        """吞入一帧经防撕裂校验的 RawBattleFrame 并输出记账快照（线程安全）。"""
+        with self._lock:
+            self._update_match_lifecycle(frame)
+            me_dict = self._process_side(
+                frame.me, self._me, is_me=True, turn=frame.turn
+            )
+            opp_dict = self._process_side(
+                frame.opp, self._opp, is_me=False, turn=frame.turn
+            )
+            live_spec = self._build_live_spec(frame, me_dict, opp_dict)
+            self._handle_popup_shadow(frame, live_spec)
 
-        snapshot = LedgerSnapshot(
-            timestamp_ms=frame.timestamp_ms,
-            turn=frame.turn,
-            phase=frame.phase,
-            mid_match_degraded=self.mid_match_degraded,
-            in_popup_shadow_mode=self.in_popup_shadow_mode,
-            desync_need_cancel=self.desync_need_cancel,
-            desync_reason=self.desync_reason,
-            live_spec_dict=live_spec,
-            is_animating=bool(getattr(frame, "is_animating", False)),
-        )
-        self._last_snapshot = snapshot
-        if self.replay_path is not None:
-            self.append_jsonl(self.replay_path, snapshot)
-        return snapshot
+            snapshot = LedgerSnapshot(
+                timestamp_ms=frame.timestamp_ms,
+                turn=frame.turn,
+                phase=frame.phase,
+                mid_match_degraded=self.mid_match_degraded,
+                in_popup_shadow_mode=self.in_popup_shadow_mode,
+                desync_need_cancel=self.desync_need_cancel,
+                desync_reason=self.desync_reason,
+                live_spec_dict=live_spec,
+                is_animating=bool(getattr(frame, "is_animating", False)),
+            )
+            self._last_snapshot = snapshot
+            self.opp_hand_ledger.ingest_frame(frame)
+            self.replay_timeline.record_frame_diff(frame)
+            if self.replay_path is not None:
+                self.append_jsonl(self.replay_path, snapshot)
+            return snapshot
+
+    def get_opponent_hand_summary(self) -> dict[str, Any]:
+        """返回严格分层（known_cards / known_types / unknown）的对手手牌公开情报摘要。"""
+        return self.opp_hand_ledger.snapshot()
+
+    def get_replay_timeline_payload(self, *, limit: int = 120) -> dict[str, Any]:
+        """返回纯只读对局回放时间线 JSON 载荷。"""
+        return self.replay_timeline.to_payload(limit=limit)
 
     def append_jsonl(
         self, path: Path | None = None, snapshot: LedgerSnapshot | None = None

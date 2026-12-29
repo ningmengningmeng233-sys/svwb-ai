@@ -236,8 +236,8 @@ def _fighter_from_live_unit(unit: Mapping[str, Any], *, require_ready: bool) -> 
                 can_face = False
             elif can_atk is not True:
                 return None
-        if unit.get("leader_attack") is False:
-            can_face = False
+    if unit.get("leader_attack") is False:
+        can_face = False
     hits = int(unit.get("attacks_remaining") if unit.get("attacks_remaining") is not None else 1) if require_ready else 1
     if require_ready and hits <= 0:
         return None
@@ -246,7 +246,7 @@ def _fighter_from_live_unit(unit: Mapping[str, Any], *, require_ready: bool) -> 
         attack=max(0, atk),
         life=hp,
         barrier=int(unit.get("barrier") or 0) > 0 or "barrier" in kws or "屏障" in kws,
-        bane="bane" in kws or "必杀" in kws,
+        bane="bane" in kws or "必杀" in kws or "毁灭" in kws,
         protected=bool(unit.get("effect_destroy_immunity", False)),
         hits=max(1, hits),
         ignore_ward=ignores_ward,

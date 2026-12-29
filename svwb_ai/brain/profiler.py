@@ -8,6 +8,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from svwb_ai import swb_core
+from svwb_ai.brain.key_probability import (
+    NextTurnThreatReport,
+    compute_next_turn_threat,
+)
 from svwb_ai.cards.master_sync import CardNormalizer
 from svwb_ai.decks.registry import CLASS_NAMES_CN, DeckRegistry, DeckSpec
 from svwb_ai.rl import ensure_bundle_loaded
@@ -483,3 +487,104 @@ class OpponentProfiler:
             class_uncertain=False,
             class_priors={cls_id: 1.0},
         )
+
+    def profile_with_threat(
+        self,
+        *,
+        live_spec: Mapping[str, Any],
+        opp_class: int | None = None,
+        opp_revealed: dict[int, int] | None = None,
+        known_opp_hand_cards: tuple[int, ...] | list[int] = (),
+        mulligan_replaced: int = 2,
+        opp_class_confident: bool = True,
+        top_k: int = 3,
+    ) -> tuple[OpponentProfile, NextTurnThreatReport]:
+        """联合输出贝叶斯对手流派画像 + 40 张换牌 DP Key 牌概率与下回合直伤斩杀预警。"""
+        opp_side = live_spec.get("opp") if isinstance(live_spec.get("opp"), Mapping) else {}
+        cls_val = int(opp_class if opp_class is not None else opp_side.get("class_id", 0))
+        opp_max_pp = int(opp_side.get("max_pp", 0))
+        opp_hand_cnt = len(opp_side.get("hand") or ()) + max(0, int(opp_side.get("hand_hidden", 0)))
+
+        prof = self.profile(
+            opp_class=cls_val,
+            opp_revealed=opp_revealed,
+            opp_max_pp=opp_max_pp,
+            opp_hand_count=opp_hand_cnt,
+            top_k=top_k,
+            opp_class_confident=opp_class_confident,
+            live_spec=live_spec,
+        )
+
+        # 按 top_archetype_ids 还原 (DeckSpec, weight) 列表喂给换牌 DP 引擎
+        spec_by_id: dict[str, DeckSpec] = {}
+        for specs_list in self._specs_by_class.values():
+            for sp in specs_list:
+                spec_by_id[sp.id] = sp
+        arch_weights: list[tuple[DeckSpec, float]] = [
+            (spec_by_id[aid], float(prob))
+            for aid, prob in prof.top_archetype_ids
+            if aid in spec_by_id and float(prob) > 0.0
+        ]
+
+        spec_rev, _ = extract_public_opp_evidence(live_spec, self._norm)
+        merged_rev = dict(spec_rev)
+        for k, v in (opp_revealed or {}).items():
+            merged_rev[int(k)] = max(int(merged_rev.get(int(k), 0)), int(v))
+
+        # 提取严格不在对手手牌中的物理互斥区域（场上 + 已破坏 + 已打出法术），防明牌双计
+        outside_counts: Counter[int] = Counter()
+        for zone_key in ("board", "destroyed_followers", "destroyed_amulets"):
+            for item in opp_side.get(zone_key) or ():
+                raw_cid = item.get("card") if isinstance(item, Mapping) else item
+                if isinstance(raw_cid, Mapping):
+                    raw_cid = raw_cid.get("cardId")
+                try:
+                    cid_i = int(raw_cid)
+                except (TypeError, ValueError):
+                    continue
+                if cid_i > 0:
+                    bid, exact = self._norm.to_base_id(cid_i, fallback_class_id=cls_val)
+                    if exact:
+                        outside_counts[int(bid)] += 1
+        for raw_cid in opp_side.get("played") or ():
+            try:
+                cid_i = int(raw_cid)
+            except (TypeError, ValueError):
+                continue
+            if cid_i > 0:
+                bid, exact = self._norm.to_base_id(cid_i, fallback_class_id=cls_val)
+                info = self._norm.card_info(bid) if exact else None
+                if info and str(info.get("card_type", "")) == "法术":
+                    outside_counts[int(bid)] += 1
+
+        threat = compute_next_turn_threat(
+            live_spec=live_spec,
+            archetype_weights=arch_weights,
+            opp_revealed=merged_rev,
+            known_opp_hand_cards=known_opp_hand_cards,
+            outside_hand_counts=outside_counts,
+            mulligan_replaced=mulligan_replaced,
+            normalizer=self._norm,
+        )
+        return prof, threat
+
+    def merge_extra_specs(self, specs: list[DeckSpec]) -> int:
+        """将高段位 Svlabo/Beyond Dexel 同步得到的 40 张合法构筑热合并进对应职业贝叶斯后验器。"""
+        added = 0
+        touched_classes: set[int] = set()
+        for sp in specs:
+            if not (1 <= sp.class_id <= 7) or len(sp.cards) != 40:
+                continue
+            existing = self._specs_by_class.setdefault(sp.class_id, [])
+            if any(e.id == sp.id for e in existing):
+                continue
+            existing.append(sp)
+            self._missing_pool_classes.discard(sp.class_id)
+            touched_classes.add(sp.class_id)
+            added += 1
+        for cls_id in touched_classes:
+            cls_specs = self._specs_by_class[cls_id]
+            entries = [(list(s.cards), float(s.log_prior), [], []) for s in cls_specs]
+            self._entries_by_class[cls_id] = entries
+            self._posteriors_by_class[cls_id] = swb_core.PyArchPosterior(entries, self._alpha)
+        return added

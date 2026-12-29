@@ -26,6 +26,7 @@ from svwb_ai.observer.il2cpp_readonly import DualClientReader, RawBattleFrame, e
 from svwb_ai.observer.ledger import MatchLedger
 from svwb_ai.observer.mem_reflection import DynamicIl2CppReader, LayoutError, ReflectionError
 from svwb_ai.overlay.advisor_window import ShadowAdvisorOverlay
+from svwb_ai.overlay.multi_windows import MultiWindowOverlayManager
 from svwb_ai.overlay.view_model import AdvisorViewModel
 from svwb_ai.rl import ensure_bundle_loaded
 from svwb_ai.utils.win_guards import (
@@ -761,6 +762,14 @@ def run_advisor_loop(
     )
     view_model = AdvisorViewModel()
     overlay = ShadowAdvisorOverlay(view_model=view_model, headless=headless)
+    overlay_layout_path = Path(__file__).resolve().parents[1] / "data" / "overlay_layout.json"
+    multi_overlay = MultiWindowOverlayManager(
+        headless=headless,
+        master=getattr(overlay, "_root", None),
+        layout_path=None if once else overlay_layout_path,
+    )
+    wb_state.attach_multi_overlay(multi_overlay)
+    last_mpo_timeline_try = 0.0
     sleep_sec = max(0.02, float(poll_ms) / 1000.0)
     last_attach_try = 0.0
     last_scan_try = 0.0
@@ -799,6 +808,7 @@ def run_advisor_loop(
         )
         actuator.coords = updated_coords
         lobby_driver.coords = updated_coords
+        multi_overlay.snap_to_game_rect(l_px, t_px, w_px, h_px)
 
     rect_follower = WindowRectFollower(_query_active_client_rect, _apply_followed_rect)
 
@@ -964,6 +974,22 @@ def run_advisor_loop(
                             )
 
             overlay.render(state)
+            multi_overlay.poll_hotkeys()
+            multi_overlay.pump_gui()
+            if frame is not None:
+                if reader.backend is not None and (now - last_mpo_timeline_try >= 5.0):
+                    last_mpo_timeline_try = now
+                    ledger.replay_timeline.try_sync_from_dynamic_reader(
+                        reader.backend,
+                        reader.dynamic_reader,
+                        inspector=reader.inspector,
+                    )
+                intel = wb_state.get_studio_opponent_intel()
+                multi_overlay.update_all(
+                    hand_summary=intel.get("opponent_hand"),
+                    threat_payload=intel.get("opponent_threat"),
+                    timeline_payload=wb_state.get_studio_replay_timeline(limit=60),
+                )
             if once:
                 break
             time.sleep(sleep_sec)
@@ -972,6 +998,7 @@ def run_advisor_loop(
     finally:
         lobby_worker.stop(timeout=1.0)
         actuator.close()
+        multi_overlay.close()
         overlay.close()
         server.shutdown()
         server.server_close()

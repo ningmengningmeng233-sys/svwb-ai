@@ -21,11 +21,17 @@ import uuid
 
 from svwb_ai import swb_core
 from svwb_ai.actuator.executor import ActuatorController
+from svwb_ai.brain.profiler import OpponentProfiler
 from svwb_ai.brain.remote_client import RemoteBrainClient, serialize_decision
 from svwb_ai.brain.router import BrainDecision, BrainRouter, action_to_chinese
 from svwb_ai.cards.master_sync import CardNormalizer
 from svwb_ai.decks import DeckRegistry, DeckSpec, decode_any_deckcode
 from svwb_ai.decks.registry import CLASS_NAMES_CN
+from svwb_ai.decks.svlabo_sync import (
+    load_cached_meta,
+    records_to_deck_specs,
+    sync_high_cr_meta,
+)
 from svwb_ai.missions.models import (
     AutomationMode,
     AutopilotConfig,
@@ -39,6 +45,7 @@ from svwb_ai.missions.models import (
 )
 from svwb_ai.missions.scheduler import MissionScheduler
 from svwb_ai.observer.ledger import MatchLedger
+from svwb_ai.overlay.multi_windows import MultiWindowOverlayManager
 from svwb_ai.overlay.view_model import MissionOverlayInfo
 from svwb_ai.rl import ensure_bundle_loaded
 from svwb_ai.web.studio_api import StudioService
@@ -153,6 +160,139 @@ class WorkbenchState:
             registry=self._reg,
             normalizer=self._norm,
         )
+        self._profiler = OpponentProfiler(registry=self._reg, normalizer=self._norm)
+        self._multi_overlay: MultiWindowOverlayManager = MultiWindowOverlayManager(headless=True)
+        self._meta_cache_path: Path = self._studio.data.repo_root / "data" / "decks" / "svlabo_meta_cache.json"
+        self._merge_cached_meta_into_profiler()
+
+    def _merge_cached_meta_into_profiler(self) -> int:
+        cached = load_cached_meta(self._meta_cache_path)
+        specs = records_to_deck_specs(cached.get("archetypes") or ())
+        if not specs:
+            return 0
+        with self._lock:
+            return self._profiler.merge_extra_specs(specs)
+
+    def attach_multi_overlay(self, manager: MultiWindowOverlayManager) -> None:
+        with self._lock:
+            self._multi_overlay = manager
+
+    def get_studio_opponent_intel(self) -> dict[str, Any]:
+        """返回对手手牌分层账本 + Key 牌换牌 DP 概率 + 下回合直伤红警 + 三浮窗状态 JSON（线程安全）。"""
+        hand_summary = self._ledger.get_opponent_hand_summary()
+        snap = self._ledger.latest_snapshot()
+        threat_dict: dict[str, Any]
+        archetypes: list[dict[str, Any]] = []
+        if snap is not None and isinstance(snap.live_spec_dict, dict) and snap.live_spec_dict:
+            known_ids = [
+                int(c["card_id"])
+                for c in (hand_summary.get("known_cards") or ())
+                if c.get("card_id")
+            ]
+            mull_est = int(hand_summary.get("mulligan_replaced_est", 2))
+            with self._lock:
+                prof, threat = self._profiler.profile_with_threat(
+                    live_spec=snap.live_spec_dict,
+                    known_opp_hand_cards=known_ids,
+                    mulligan_replaced=mull_est,
+                )
+            threat_dict = threat.to_dict()
+            archetypes = [{"name": name, "prob": round(float(p), 4)} for name, p in prof.top_archetypes]
+        else:
+            threat_dict = {
+                "my_hp": 20,
+                "opp_next_pp": 1,
+                "board_guaranteed_damage": 0,
+                "evolve_bonus_damage": 0,
+                "expected_hand_burst": 0.0,
+                "expected_total_damage": 0.0,
+                "max_plausible_damage": 0,
+                "lethal_risk_prob": 0.0,
+                "lethal_alert_level": "safe",
+                "alert_cn": "待命中 · 等待对局开始",
+                "key_probabilities": [],
+                "threat_cards": [],
+            }
+        with self._lock:
+            overlays_payload = self._multi_overlay.to_studio_payload()
+        return {
+            "ok": True,
+            "opponent_hand": hand_summary,
+            "opponent_archetypes": archetypes,
+            "opponent_threat": threat_dict,
+            "overlays": overlays_payload,
+        }
+
+    def get_studio_replay_timeline(self, *, limit: Any = 120) -> dict[str, Any]:
+        """返回纯只读内存 / 实时帧差分对局回放时间线 JSON。"""
+        try:
+            lim = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            lim = 120
+        return self._ledger.get_replay_timeline_payload(limit=lim)
+
+    def get_studio_meta_cache(self) -> dict[str, Any]:
+        """返回本地缓存的 Svlabo + Beyond Dexel 高段位（CR >= 1850）Meta 快照。"""
+        return load_cached_meta(self._meta_cache_path)
+
+    def trigger_studio_meta_sync(self, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """显式触发高段位 Meta 同步（受 AiRENA 联网安全锁 allow_network 严格门控），成功后自动热合并进 OpponentProfiler。"""
+        allow_net, _allow_rated, _drills = self._studio.jobs.get_lock_summary()
+        if not allow_net:
+            raise ValueError("联网安全锁未开启（allow_network=false），请先开启联网锁再同步外部天梯 Meta")
+        body = payload or {}
+        raw_cr = body.get("min_cr", 1850)
+        if isinstance(raw_cr, bool) or not isinstance(raw_cr, int) or not (0 <= raw_cr <= 5000):
+            raise ValueError("min_cr 必须为 0..5000 之间的整数")
+        res = sync_high_cr_meta(
+            min_cr=raw_cr,
+            cache_path=self._meta_cache_path,
+            normalizer=self._norm,
+        )
+        if res.get("ok"):
+            res["profiler_merged"] = self._merge_cached_meta_into_profiler()
+        return res
+
+    def update_studio_overlays(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """控制三联独立桌面浮窗的开关与位置（opponent_hand / opponent_threat / replay_timeline）。"""
+        if not isinstance(payload, Mapping):
+            raise ValueError("请求体必须为 JSON 对象")
+
+        def _req_px(src: Mapping[str, Any], key: str, default: int, lo: int, hi: int) -> int:
+            raw = src.get(key, default)
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                raise ValueError(f"{key} 必须为整数")
+            if raw < lo or raw > hi:
+                raise ValueError(f"{key} 超出合理像素范围 [{lo}, {hi}]")
+            return raw
+
+        with self._lock:
+            mgr = self._multi_overlay
+            window_key = payload.get("window")
+            if window_key is not None:
+                key = str(window_key).strip()
+                if "visible" in payload:
+                    if not isinstance(payload["visible"], bool):
+                        raise ValueError("visible 必须为布尔值")
+                    mgr.set_visible(key, payload["visible"])
+                elif payload.get("toggle") is True:
+                    mgr.toggle_window(key)
+                if "x" in payload and "y" in payload:
+                    x_v = _req_px(payload, "x", 0, -8192, 8192)
+                    y_v = _req_px(payload, "y", 0, -8192, 8192)
+                    mgr.get_window(key).move_to(x_v, y_v, user_initiated=True)
+            snap_rect = payload.get("snap_rect")
+            if snap_rect is not None:
+                if not isinstance(snap_rect, Mapping):
+                    raise ValueError("snap_rect 必须为 JSON 对象")
+                mgr.snap_to_game_rect(
+                    _req_px(snap_rect, "left", 0, -8192, 8192),
+                    _req_px(snap_rect, "top", 0, -8192, 8192),
+                    _req_px(snap_rect, "width", 1920, 160, 8192),
+                    _req_px(snap_rect, "height", 1080, 160, 8192),
+                    force=True,
+                )
+            return {"ok": True, "overlays": mgr.to_studio_payload()}
 
     @property
     def studio(self) -> StudioService:
@@ -1162,6 +1302,11 @@ def _make_handler(
             set_id=_query_param(qs, "set_id"),
             limit=_query_param(qs, "limit", "80"),
         ),
+        "/api/studio/intel/opponent": lambda _qs: state.get_studio_opponent_intel(),
+        "/api/studio/intel/timeline": lambda qs: state.get_studio_replay_timeline(
+            limit=_query_param(qs, "limit", "120"),
+        ),
+        "/api/studio/intel/meta": lambda _qs: state.get_studio_meta_cache(),
     }
 
     studio_post_routes: dict[str, StudioPostHandler] = {
@@ -1170,6 +1315,8 @@ def _make_handler(
         "/api/studio/airena/drill": lambda p: studio_jobs.run_airena_drill(p),
         "/api/studio/airena/start": lambda p: studio_jobs.start_airena_job(p),
         "/api/studio/airena/stop": lambda p: studio_jobs.stop_airena_job(p),
+        "/api/studio/intel/meta/sync": lambda p: state.trigger_studio_meta_sync(p),
+        "/api/studio/intel/overlays": lambda p: state.update_studio_overlays(p),
     }
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
