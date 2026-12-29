@@ -504,12 +504,16 @@ def evaluate_five_gates(
 
 
 def _export_onnx_from_pt(pt_path: Path, onnx_path: Path) -> Path:
-    from svwb_ai.rl.model import EntityActionNet
+    from svwb_ai.rl.model import EntityActionNet, verify_onnx_parity
 
     onnx_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_onnx = onnx_path.with_name(f".{onnx_path.name}.tmp.{os.getpid()}")
     try:
-        EntityActionNet.from_checkpoint(pt_path, device="cpu").export_onnx(tmp_onnx)
+        net = EntityActionNet.from_checkpoint(pt_path, device="cpu")
+        net.export_onnx(tmp_onnx)
+        parity = verify_onnx_parity(net, tmp_onnx, max_abs_tol=1e-4)
+        if not parity.get("passed", False):
+            raise RuntimeError(f"ONNX 对拍校验失败 ({pt_path.name}): {parity}")
         os.replace(tmp_onnx, onnx_path)
     except BaseException:
         tmp_onnx.unlink(missing_ok=True)

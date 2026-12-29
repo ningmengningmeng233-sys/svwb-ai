@@ -50,6 +50,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REPLAY_NPZ_PATH = _REPO_ROOT / "data" / "decks" / "arena_s11_replays.npz"
 
 OBS_V3_DIM = 1024
+OBS_V3_OPP_KNOWN_HAND_SLICE = slice(995, 1013)
 ORACLE_DIM = 256
 STRICT_SEASON = STRICT_S11_SEASON
 PER_CLASS_HARVEST_ORDER: tuple[int, ...] = (7, 1, 6, 5, 3, 4, 2)
@@ -353,6 +354,9 @@ def extract_samples_from_spectate(
         if not (0 <= act_id < ACTION_SIZE) or not bool(mask_bool[act_id]):
             return False
         obs_arr = np.frombuffer(g.observation_v3(0), dtype=np.uint8).copy()
+        # swb-core 2.2.0 在 obs_v3[995:1013] 写入 opponent.public_known 手牌；
+        # 观战帧含 reveal_opponent_hand=True（用于 oracle），必须抹零该段以严防暗牌泄漏进策略观测！
+        obs_arr[OBS_V3_OPP_KNOWN_HAND_SLICE] = 0
         ora_arr = np.frombuffer(g.observation_oracle(0), dtype=np.uint8).copy()
         if obs_arr.shape[0] != OBS_V3_DIM or ora_arr.shape[0] != ORACLE_DIM:
             return False
@@ -610,6 +614,8 @@ def validate_replay_npz_contract(npz_data: Any, *, allow_empty: bool = True) -> 
         raise AssertionError(f"actor_rating 形状或类型非法: {rat.shape} {rat.dtype}")
 
     if n > 0:
+        if int(np.count_nonzero(obs[:, OBS_V3_OPP_KNOWN_HAND_SLICE])) != 0:
+            raise AssertionError("obs_v3[995:1013] 对手公开手牌段存在非零残留，涉嫌暗牌泄漏")
         if np.any((act < 0) | (act >= ACTION_SIZE)):
             raise AssertionError("action 存在越界值 (<0 或 >=112)")
         legal_taken = mask[np.arange(n), act.astype(np.intp)]

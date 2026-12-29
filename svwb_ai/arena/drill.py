@@ -6,7 +6,7 @@ import datetime as dt
 from pathlib import Path
 import random
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from svwb_ai.arena.client import ArenaAmbiguousSubmit, ArenaApiError
@@ -19,7 +19,9 @@ from svwb_ai.arena.state_bridge import (
     legal_action_signature,
 )
 from svwb_ai.brain.router import BrainDecision, TurnStepAdvice
-from svwb_ai.web.studio_types import DrillCheck, DrillRecord
+
+if TYPE_CHECKING:
+    from svwb_ai.web.studio_types import DrillCheck, DrillRecord
 
 
 def _utc_now_iso() -> str:
@@ -481,7 +483,7 @@ def run_offline_fault_drill(
         str(e.get("id")) for e in (crest_spec.get("opp", {}).get("emblems") or [])
     ]
     crest_ok = (
-        "11174112" in me_emblem_ids
+        "winterfest_11174112" in me_emblem_ids
         and "fruitless_testimony" in opp_emblem_ids
         and len(bridge.unknown_cards_seen) == 0
     )

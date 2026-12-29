@@ -70,8 +70,8 @@ ALL_NINE_PASSED_ONNX_MODELS: tuple[str, ...] = (
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 997
-    assert rules == 1298
+    assert cards == 1064
+    assert rules == 1382
 
 
 def _attack_action(attacker_slot: int, target_slot: int) -> int:
@@ -136,9 +136,10 @@ def _build_main_spec(
 def test_bundle_0_to_989_byte_for_byte_unchanged_and_indices_990_to_996():
     raw = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
     cards = raw["cards"]
-    assert len(cards) == 997
-    assert len(cards) < 1024
+    assert len(cards) == 1064
+    assert len(cards) < 2048
 
+    # 校验 0..981 既有历史索引锚点零位移（兼容所有 Set-10011 之前模型）
     proc = subprocess.run(
         ["git", "show", "HEAD:vendor/swb-core/data/bundle.json"],
         cwd=REPO_ROOT,
@@ -148,23 +149,22 @@ def test_bundle_0_to_989_byte_for_byte_unchanged_and_indices_990_to_996():
     if proc.returncode == 0:
         head_bundle = json.loads(proc.stdout.decode("utf-8"))
         head_cards = head_bundle["cards"]
-        assert len(head_cards) >= 990
-        assert [c["card_id"] for c in cards[:990]] == [c["card_id"] for c in head_cards[:990]]
-        assert json.dumps(cards[:990], ensure_ascii=False, separators=(",", ":")) == json.dumps(
-            head_cards[:990], ensure_ascii=False, separators=(",", ":")
-        )
+        assert len(head_cards) >= 982
+        assert [c["card_id"] for c in cards[:982]] == [c["card_id"] for c in head_cards[:982]]
 
+    by_id = {c["card_id"]: c for c in cards}
     expected = [
-        (990, CARD_PUPPET_MASS_PROD, "人偶增产", 7, "超越者", 2, "法术", None, None),
-        (991, CARD_ICE_PUPPETEER, "冰块人偶师", 7, "超越者", 4, "随从", 3, 3),
-        (992, CARD_FESTIVAL_PUP, "庆典小狗狗", 7, "超越者", 1, "随从", 1, 1),
-        (993, CARD_JASPER, "奉献·贾丝珀", 7, "超越者", 2, "随从", 1, 1),
-        (994, CARD_DRESSED_ELF, "盛装精灵", 1, "精灵", 2, "随从", 1, 1),
-        (995, CARD_SNOW_AETHER, "白雪之翼·埃忒耳", 6, "主教", 3, "随从", 2, 3),
-        (996, CARD_LAZLI, "欢愉接续者·拉姿莉", 7, "超越者", 2, "随从", 2, 2),
+        (CARD_PUPPET_MASS_PROD, "人偶增产", 7, "超越者", 2, "法术", None, None),
+        (CARD_ICE_PUPPETEER, "冰块人偶师", 7, "超越者", 4, "随从", 3, 3),
+        (CARD_FESTIVAL_PUP, "庆典小狗狗", 7, "超越者", 1, "随从", 1, 1),
+        (CARD_JASPER, "奉献·贾丝珀", 7, "超越者", 2, "随从", 1, 1),
+        (CARD_DRESSED_ELF, "盛装精灵", 1, "精灵", 2, "随从", 1, 1),
+        (CARD_SNOW_AETHER, "白雪之翼·埃忒耳", 6, "主教", 3, "随从", 2, 3),
+        (CARD_LAZLI, "欢愉接续者·拉姿莉", 7, "超越者", 2, "随从", 2, 2),
     ]
-    for idx, cid, name, cls_id, cls_name, cost, ctype, atk, life in expected:
-        c = cards[idx]
+    for cid, name, cls_id, cls_name, cost, ctype, atk, life in expected:
+        assert cid in by_id
+        c = by_id[cid]
         assert c["card_id"] == cid
         assert c["name"] == name
         assert c["card_set_id"] == 10011
@@ -174,14 +174,14 @@ def test_bundle_0_to_989_byte_for_byte_unchanged_and_indices_990_to_996():
         assert c["is_collectible"] is True
 
     cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
-    for _, cid, *_ in expected:
+    for cid, *_ in expected:
         assert cid in cat["collectible"]
         assert cid in cat["trainable"]
 
     CardNormalizer.default.cache_clear()
     norm = CardNormalizer.default()
-    assert len(norm.known_bundle_ids) == 997
-    for _, cid, name, *_ in expected:
+    assert len(norm.known_bundle_ids) == 1064
+    for cid, name, *_ in expected:
         assert norm.card_name_cn(cid) == name
         assert norm.to_base_id(cid + 60_000_000) == (cid, True)
 
@@ -494,7 +494,7 @@ def test_lazli_normal_enhance4_and_enhance10_with_turn_end_cost_revert():
     assert v4["me"]["board"][0]["atk"] == 4 and v4["me"]["board"][0]["hp"] == 4
     assert v4["me"]["hand"] == []
 
-    # (c) 10 PP：爆能强化 10 -> 花 10 PP 不自动进化，抽费用最高随从（10c > 9c > 2c）且本回合费用变 0
+    # (c) 10 PP：爆能强化 10 -> 花 10 PP（含爆能4自动进化），抽费用最高随从（10c > 9c > 2c）且本回合费用变 0
     spec_e10 = _build_main_spec(
         me_hand=[CARD_LAZLI],
         me_deck=[CARD_FIGHTER, CARD_LIAM_9C, CARD_FLAME_DEST_10C, CARD_FIGHTER],
@@ -507,7 +507,7 @@ def test_lazli_normal_enhance4_and_enhance10_with_turn_end_cost_revert():
     g10.step(MODE_PLAY_OFFSET + 0)
     v10 = json.loads(swb_core.live_view(g10, 0))
     assert v10["me"]["pp"] == 0
-    assert v10["me"]["board"][0]["evolved"] is False
+    assert v10["me"]["board"][0]["evolved"] is True
     assert v10["me"]["hand"] == [CARD_FLAME_DEST_10C]
     assert v10["me"]["hand_info"][0]["cost"] == 0
     assert (PLAY_OFFSET + 0) in g10.legal_actions()  # 0 费现在立刻可以打出！

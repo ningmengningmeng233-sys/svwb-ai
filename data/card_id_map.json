@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "bundle_count": 997,
+  "bundle_count": 1064,
   "variant_count": 2973,
   "class_fallbacks": {
     "0": 10201110,
@@ -900,22 +900,88 @@
     "11073310": "最凶恶的收容",
     "11074110": "人灭三恶·兰佩吉",
     "11074120": "次元异客",
+    "11101110": "快递迷你哥布林法师",
+    "11101310": "护卫任务",
+    "11102110": "慈善炽天使·洛索",
     "11102310": "丘比特的一击",
+    "11103110": "超可爱圣诞老人·菲娜",
+    "11103310": "怠惰的偷吃",
+    "11104110": "奇境庆典·爱丽丝",
+    "11104120": "慈怜的祝福·加百列",
     "11111110": "盛装精灵",
+    "11111120": "华丽树精",
+    "11111310": "鳞粉散布",
+    "11112110": "隆冬小叶人",
+    "11112120": "驯鹿淑女",
+    "11112310": "流转的教诲",
+    "11113110": "冰晶光晕·莉莉",
+    "11113310": "圣树彩饰",
+    "11114110": "彩灯工匠·蕾妮",
     "11114120": "美丽女王·皮雅希",
+    "11121110": "捐赠盗贼",
+    "11121120": "馈赠武斗家",
+    "11121310": "武具鉴定",
+    "11122110": "浮游斥候",
+    "11122120": "暴雪剑士·路西乌斯",
+    "11122310": "悄然潜入",
+    "11123110": "银界烈火·汀娜",
+    "11123310": "莫妮卡的试吃",
+    "11124110": "霜天迅雷·阿尔贝尔",
+    "11124120": "暮光礼物·莉夏&奈诺",
+    "11131110": "驭灵师",
+    "11131120": "雪像魔女",
     "11131310": "幻影强袭",
+    "11132110": "荣光女巫",
     "11132120": "寒空的魔法猫头鹰",
     "11132310": "海上漫步",
+    "11133110": "星跃公主·梅薇",
+    "11133310": "绵雪的引导",
+    "11134110": "毁灭祭典·芭赛特",
     "11134120": "极夜的轨迹·桃乐丝",
+    "11141110": "冰霜巨龙",
+    "11141120": "海底人鱼",
+    "11141310": "沉睡的逆鳞",
+    "11142110": "龙饰工匠",
+    "11142120": "冬空观测者·杰鲁",
+    "11142310": "大着陆",
+    "11143110": "冬空骑手·叶花",
+    "11143310": "羁绊的赠礼",
+    "11144110": "传说的凤凰·小凤",
+    "11144120": "银冰庆典·菲琳",
+    "11151110": "雪球恶童",
+    "11151120": "冰洞怪物",
+    "11151310": "附魂之剑",
+    "11152110": "欲望蜘蛛",
+    "11152120": "见习圣诞老人·阿尔米娜",
+    "11152310": "怪物的复活",
+    "11153110": "祈愿双子·尼尔姆&海芙",
+    "11153310": "守卫犬的雪上嬉戏",
+    "11154110": "月夜吸血公主·斑比",
     "11154120": "圣夜狱焰·凯尔贝洛斯",
+    "11161110": "雪上疾驰者",
+    "11161120": "辉光驯鹿",
+    "11161310": "圣泉恩惠",
+    "11162110": "创造商人",
+    "11162120": "圣锤僧侣",
+    "11162310": "从天而降的天谴",
+    "11163110": "祝宴舞者·独角子",
+    "11163310": "淑女的烘焙",
+    "11164110": "圣冬的祈祷·耶拉",
     "11164120": "白雪之翼·埃忒耳",
     "11171110": "庆典小狗狗",
+    "11171120": "休息的机械士",
+    "11171310": "威胁的发掘",
     "11172110": "冰块人偶师",
     "11172120": "奉献·贾丝珀",
     "11172310": "人偶增产",
     "11173110": "欢愉接续者·拉姿莉",
+    "11173310": "天真无邪的购物",
     "11174110": "凛冬之心·奥契丝&枷薇",
+    "11174120": "静寂召来者·薇姿雅",
     "90001110": "哥布林",
+    "90001120": "冰雪雪人",
+    "90001130": "雪人骑士",
+    "90001140": "雪人狂战士",
     "90001210": "神域的物证",
     "90004110": "沉默的魔将",
     "90004120": "深渊之主的仆从",
@@ -985,6 +1051,7 @@
     "90061140": "地害之兔",
     "90064110": "圣骑兵",
     "90064210": "月影指环",
+    "90064220": "耶拉的祈祷",
     "90064310": "绝望的奔流",
     "90064320": "天书深渊",
     "90071110": "悬丝傀儡",
@@ -21210,6 +21277,61 @@
       ],
       "support_level": "unsupported"
     },
+    "11101110": {
+      "card_id": 11101110,
+      "name": "快递迷你哥布林法师",
+      "cost": 3,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "谢幕曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11101310": {
+      "card_id": 11101310,
+      "name": "护卫任务",
+      "cost": 1,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11102110": {
+      "card_id": 11102110,
+      "name": "慈善炽天使·洛索",
+      "cost": 6,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 4,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "屏障",
+        "辉光驯鹿",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
     "11102310": {
       "card_id": 11102310,
       "name": "丘比特的一击",
@@ -21224,6 +21346,89 @@
       "tribe_id": 0,
       "tribe_name": "",
       "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11103110": {
+      "card_id": 11103110,
+      "name": "超可爱圣诞老人·菲娜",
+      "cost": 3,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "快递迷你哥布林法师",
+        "爆能强化",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11103310": {
+      "card_id": 11103310,
+      "name": "怠惰的偷吃",
+      "cost": 2,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "冰雪雪人",
+        "吟唱",
+        "模式",
+        "纹章"
+      ],
+      "support_level": "unsupported"
+    },
+    "11104110": {
+      "card_id": 11104110,
+      "name": "奇境庆典·爱丽丝",
+      "cost": 5,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "冰雪雪人",
+        "纹章",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11104120": {
+      "card_id": 11104120,
+      "name": "慈怜的祝福·加百列",
+      "cost": 3,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "守护",
+        "屏障",
+        "突进"
+      ],
       "support_level": "unsupported"
     },
     "11111110": {
@@ -21241,6 +21446,165 @@
       "tribe_name": "",
       "keywords": [
         "入场曲",
+        "妖精",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11111120": {
+      "card_id": 11111120,
+      "name": "华丽树精",
+      "cost": 9,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 9,
+      "life": 12,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "突进",
+        "谢幕曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11111310": {
+      "card_id": 11111310,
+      "name": "鳞粉散布",
+      "cost": 7,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "吟唱",
+        "纹章"
+      ],
+      "support_level": "unsupported"
+    },
+    "11112110": {
+      "card_id": 11112110,
+      "name": "隆冬小叶人",
+      "cost": 3,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "屏障"
+      ],
+      "support_level": "unsupported"
+    },
+    "11112120": {
+      "card_id": 11112120,
+      "name": "驯鹿淑女",
+      "cost": 1,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "冰雪雪人",
+        "爆能强化"
+      ],
+      "support_level": "unsupported"
+    },
+    "11112310": {
+      "card_id": 11112310,
+      "name": "流转的教诲",
+      "cost": 3,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11113110": {
+      "card_id": 11113110,
+      "name": "冰晶光晕·莉莉",
+      "cost": 3,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "冰雪雪人",
+        "突进",
+        "进化时",
+        "雪人狂战士",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11113310": {
+      "card_id": 11113310,
+      "name": "圣树彩饰",
+      "cost": 1,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "连击"
+      ],
+      "support_level": "unsupported"
+    },
+    "11114110": {
+      "card_id": 11114110,
+      "name": "彩灯工匠·蕾妮",
+      "cost": 4,
+      "class_id": 1,
+      "class_name": "精灵",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "冰雪雪人",
+        "吟唱",
+        "疾驰",
+        "纹章",
+        "谢幕曲",
+        "超进化时",
         "进化时"
       ],
       "support_level": "unsupported"
@@ -21263,6 +21627,251 @@
       ],
       "support_level": "unsupported"
     },
+    "11121110": {
+      "card_id": 11121110,
+      "name": "捐赠盗贼",
+      "cost": 2,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "闪耀的金币",
+        "黄金之靴",
+        "黄金项链"
+      ],
+      "support_level": "unsupported"
+    },
+    "11121120": {
+      "card_id": 11121120,
+      "name": "馈赠武斗家",
+      "cost": 5,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 6,
+      "life": 6,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11121310": {
+      "card_id": 11121310,
+      "name": "武具鉴定",
+      "cost": 1,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "爆能强化",
+        "黄金短剑"
+      ],
+      "support_level": "unsupported"
+    },
+    "11122110": {
+      "card_id": 11122110,
+      "name": "浮游斥候",
+      "cost": 2,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "冰雪雪人",
+        "爆能强化"
+      ],
+      "support_level": "unsupported"
+    },
+    "11122120": {
+      "card_id": 11122120,
+      "name": "暴雪剑士·路西乌斯",
+      "cost": 5,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "毁灭",
+        "爆能强化",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11122310": {
+      "card_id": 11122310,
+      "name": "悄然潜入",
+      "cost": 7,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "暗斗的忍者大师"
+      ],
+      "support_level": "unsupported"
+    },
+    "11123110": {
+      "card_id": 11123110,
+      "name": "银界烈火·汀娜",
+      "cost": 3,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "爆能强化",
+        "突进",
+        "雪人狂战士",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11123310": {
+      "card_id": 11123310,
+      "name": "莫妮卡的试吃",
+      "cost": 1,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "冰雪雪人",
+        "爆能强化"
+      ],
+      "support_level": "unsupported"
+    },
+    "11124110": {
+      "card_id": 11124110,
+      "name": "霜天迅雷·阿尔贝尔",
+      "cost": 5,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 5,
+      "tribe_id": 4,
+      "tribe_name": "雷维翁",
+      "keywords": [
+        "守护",
+        "攻击时",
+        "爆能强化",
+        "疾驰",
+        "雪人狂战士",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11124120": {
+      "card_id": 11124120,
+      "name": "暮光礼物·莉夏&奈诺",
+      "cost": 1,
+      "class_id": 2,
+      "class_name": "皇家护卫",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "冰雪雪人",
+        "吟唱",
+        "毁灭",
+        "爆能强化",
+        "纹章",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11131110": {
+      "card_id": 11131110,
+      "name": "驭灵师",
+      "cost": 2,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "冰雪雪人",
+        "谢幕曲",
+        "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11131120": {
+      "card_id": 11131120,
+      "name": "雪像魔女",
+      "cost": 4,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "冰雪雪人",
+        "进化时",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
     "11131310": {
       "card_id": 11131310,
       "name": "幻影强袭",
@@ -21278,6 +21887,27 @@
       "tribe_name": "",
       "keywords": [
         "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11132110": {
+      "card_id": 11132110,
+      "name": "荣光女巫",
+      "cost": 8,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 4,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "超进化时",
+        "雪人狂战士",
+        "雪人骑士"
       ],
       "support_level": "unsupported"
     },
@@ -21314,7 +21944,70 @@
       "tribe_id": 0,
       "tribe_name": "",
       "keywords": [
+        "守护",
         "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11133110": {
+      "card_id": 11133110,
+      "name": "星跃公主·梅薇",
+      "cost": 1,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "土之秘术",
+        "谢幕曲",
+        "超进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11133310": {
+      "card_id": 11133310,
+      "name": "绵雪的引导",
+      "cost": 2,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "雪人狂战士",
+        "雪人骑士",
+        "魔力增幅时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11134110": {
+      "card_id": 11134110,
+      "name": "毁灭祭典·芭赛特",
+      "cost": 6,
+      "class_id": 3,
+      "class_name": "巫师",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 5,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "吟唱",
+        "洋葱军团兵",
+        "纹章",
+        "进化时"
       ],
       "support_level": "unsupported"
     },
@@ -21337,6 +22030,374 @@
       ],
       "support_level": "unsupported"
     },
+    "11141110": {
+      "card_id": 11141110,
+      "name": "冰霜巨龙",
+      "cost": 9,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 9,
+      "life": 9,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "守护"
+      ],
+      "support_level": "unsupported"
+    },
+    "11141120": {
+      "card_id": 11141120,
+      "name": "海底人鱼",
+      "cost": 4,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "大海虎鲸",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11141310": {
+      "card_id": 11141310,
+      "name": "沉睡的逆鳞",
+      "cost": 3,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "巨翼飞龙",
+        "觉醒"
+      ],
+      "support_level": "unsupported"
+    },
+    "11142110": {
+      "card_id": 11142110,
+      "name": "龙饰工匠",
+      "cost": 6,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 6,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11142120": {
+      "card_id": 11142120,
+      "name": "冬空观测者·杰鲁",
+      "cost": 2,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "守护",
+        "觉醒",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11142310": {
+      "card_id": 11142310,
+      "name": "大着陆",
+      "cost": 10,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "巨翼飞龙"
+      ],
+      "support_level": "unsupported"
+    },
+    "11143110": {
+      "card_id": 11143110,
+      "name": "冬空骑手·叶花",
+      "cost": 3,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "突进",
+        "觉醒",
+        "雪人狂战士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11143310": {
+      "card_id": 11143310,
+      "name": "羁绊的赠礼",
+      "cost": 3,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11144110": {
+      "card_id": 11144110,
+      "name": "传说的凤凰·小凤",
+      "cost": 7,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 5,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11144120": {
+      "card_id": 11144120,
+      "name": "银冰庆典·菲琳",
+      "cost": 4,
+      "class_id": 4,
+      "class_name": "龙族",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 4,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "启动",
+        "结晶：银冰庆典·菲琳",
+        "觉醒",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11151110": {
+      "card_id": 11151110,
+      "name": "雪球恶童",
+      "cost": 7,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 7,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "突进",
+        "谢幕曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11151120": {
+      "card_id": 11151120,
+      "name": "冰洞怪物",
+      "cost": 6,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 12,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "守护"
+      ],
+      "support_level": "unsupported"
+    },
+    "11151310": {
+      "card_id": 11151310,
+      "name": "附魂之剑",
+      "cost": 1,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11152110": {
+      "card_id": 11152110,
+      "name": "欲望蜘蛛",
+      "cost": 2,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "守护",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11152120": {
+      "card_id": 11152120,
+      "name": "见习圣诞老人·阿尔米娜",
+      "cost": 3,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 1,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "辉光驯鹿",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11152310": {
+      "card_id": 11152310,
+      "name": "怪物的复活",
+      "cost": 3,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "亡者召还"
+      ],
+      "support_level": "unsupported"
+    },
+    "11153110": {
+      "card_id": 11153110,
+      "name": "祈愿双子·尼尔姆&海芙",
+      "cost": 4,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 6,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "攻击时",
+        "疾驰"
+      ],
+      "support_level": "unsupported"
+    },
+    "11153310": {
+      "card_id": 11153310,
+      "name": "守卫犬的雪上嬉戏",
+      "cost": 2,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "雪人狂战士",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11154110": {
+      "card_id": 11154110,
+      "name": "月夜吸血公主·斑比",
+      "cost": 5,
+      "class_id": 5,
+      "class_name": "梦魇",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 4,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "吟唱",
+        "突进",
+        "纹章",
+        "蝙蝠",
+        "超进化时",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
     "11154120": {
       "card_id": 11154120,
       "name": "圣夜狱焰·凯尔贝洛斯",
@@ -21352,6 +22413,176 @@
       "tribe_name": "",
       "keywords": [
         "入场曲",
+        "守卫犬的右腕·米米",
+        "守卫犬的左腕·可可",
+        "进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11161110": {
+      "card_id": 11161110,
+      "name": "雪上疾驰者",
+      "cost": 8,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 5,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "疾驰",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11161120": {
+      "card_id": 11161120,
+      "name": "辉光驯鹿",
+      "cost": 3,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 4,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "爆能强化",
+        "疾驰",
+        "突进"
+      ],
+      "support_level": "unsupported"
+    },
+    "11161310": {
+      "card_id": 11161310,
+      "name": "圣泉恩惠",
+      "cost": 1,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "爆能强化"
+      ],
+      "support_level": "unsupported"
+    },
+    "11162110": {
+      "card_id": 11162110,
+      "name": "创造商人",
+      "cost": 4,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 3,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11162120": {
+      "card_id": 11162120,
+      "name": "圣锤僧侣",
+      "cost": 6,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 4,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲"
+      ],
+      "support_level": "unsupported"
+    },
+    "11162310": {
+      "card_id": 11162310,
+      "name": "从天而降的天谴",
+      "cost": 2,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
+    "11163110": {
+      "card_id": 11163110,
+      "name": "祝宴舞者·独角子",
+      "cost": 2,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 2,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "爆能强化"
+      ],
+      "support_level": "unsupported"
+    },
+    "11163310": {
+      "card_id": 11163310,
+      "name": "淑女的烘焙",
+      "cost": 3,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "吟唱",
+        "纹章"
+      ],
+      "support_level": "unsupported"
+    },
+    "11164110": {
+      "card_id": 11164110,
+      "name": "圣冬的祈祷·耶拉",
+      "cost": 5,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 5,
+      "life": 5,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "守护",
+        "耶拉的祈祷",
+        "超进化时",
         "进化时"
       ],
       "support_level": "unsupported"
@@ -21395,6 +22626,47 @@
       ],
       "support_level": "unsupported"
     },
+    "11171120": {
+      "card_id": 11171120,
+      "name": "休息的机械士",
+      "cost": 3,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 2,
+      "life": 3,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "神秘的创造物",
+        "进化时",
+        "雪人骑士"
+      ],
+      "support_level": "unsupported"
+    },
+    "11171310": {
+      "card_id": 11171310,
+      "name": "威胁的发掘",
+      "cost": 7,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "古老的创造物",
+        "神秘的创造物",
+        "绚烂的创造物"
+      ],
+      "support_level": "unsupported"
+    },
     "11172110": {
       "card_id": 11172110,
       "name": "冰块人偶师",
@@ -21410,6 +22682,8 @@
       "tribe_name": "",
       "keywords": [
         "入场曲",
+        "守护",
+        "改良型·悬丝傀儡",
         "灵气",
         "进化时"
       ],
@@ -21430,6 +22704,8 @@
       "tribe_name": "",
       "keywords": [
         "入场曲",
+        "城堡创造物",
+        "屏障",
         "超进化时"
       ],
       "support_level": "unsupported"
@@ -21447,7 +22723,9 @@
       "life": null,
       "tribe_id": 0,
       "tribe_name": "",
-      "keywords": [],
+      "keywords": [
+        "悬丝傀儡"
+      ],
       "support_level": "unsupported"
     },
     "11173110": {
@@ -21469,6 +22747,22 @@
       ],
       "support_level": "unsupported"
     },
+    "11173310": {
+      "card_id": 11173310,
+      "name": "天真无邪的购物",
+      "cost": 2,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "法术",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
+      "support_level": "unsupported"
+    },
     "11174110": {
       "card_id": 11174110,
       "name": "凛冬之心·奥契丝&枷薇",
@@ -21484,8 +22778,36 @@
       "tribe_name": "",
       "keywords": [
         "入场曲",
+        "守护",
+        "悬丝傀儡",
+        "改良型·悬丝傀儡",
+        "毁灭",
+        "洛伊德",
+        "疾驰",
         "纹章",
+        "维多利亚",
         "超进化时"
+      ],
+      "support_level": "unsupported"
+    },
+    "11174120": {
+      "card_id": 11174120,
+      "name": "静寂召来者·薇姿雅",
+      "cost": 10,
+      "class_id": 7,
+      "class_name": "超越者",
+      "card_type": "随从",
+      "card_set_id": 10011,
+      "is_collectible": true,
+      "attack": 15,
+      "life": 15,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [
+        "入场曲",
+        "灵气",
+        "谢幕曲",
+        "静寂召来者·薇姿雅"
       ],
       "support_level": "unsupported"
     },
@@ -21504,6 +22826,58 @@
       "tribe_name": "",
       "keywords": [],
       "support_level": "basic"
+    },
+    "90001120": {
+      "card_id": 90001120,
+      "name": "冰雪雪人",
+      "cost": 1,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 90000,
+      "is_collectible": false,
+      "attack": 1,
+      "life": 1,
+      "tribe_id": 22,
+      "tribe_name": "雪人",
+      "keywords": [],
+      "support_level": "basic"
+    },
+    "90001130": {
+      "card_id": 90001130,
+      "name": "雪人骑士",
+      "cost": 1,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 90000,
+      "is_collectible": false,
+      "attack": 1,
+      "life": 3,
+      "tribe_id": 22,
+      "tribe_name": "雪人",
+      "keywords": [
+        "守护"
+      ],
+      "support_level": "keyword"
+    },
+    "90001140": {
+      "card_id": 90001140,
+      "name": "雪人狂战士",
+      "cost": 2,
+      "class_id": 0,
+      "class_name": "中立",
+      "card_type": "随从",
+      "card_set_id": 90000,
+      "is_collectible": false,
+      "attack": 2,
+      "life": 1,
+      "tribe_id": 22,
+      "tribe_name": "雪人",
+      "keywords": [
+        "疾驰"
+      ],
+      "support_level": "keyword"
     },
     "90001210": {
       "card_id": 90001210,
@@ -22719,6 +24093,22 @@
         "吟唱",
         "灵气"
       ],
+      "support_level": "unsupported"
+    },
+    "90064220": {
+      "card_id": 90064220,
+      "name": "耶拉的祈祷",
+      "cost": 5,
+      "class_id": 6,
+      "class_name": "主教",
+      "card_type": "护符",
+      "card_set_id": 90000,
+      "is_collectible": false,
+      "attack": null,
+      "life": null,
+      "tribe_id": 0,
+      "tribe_name": "",
+      "keywords": [],
       "support_level": "unsupported"
     },
     "90064310": {

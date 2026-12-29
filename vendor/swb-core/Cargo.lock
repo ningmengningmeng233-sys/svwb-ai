@@ -324,13 +324,15 @@ dependencies = [
 
 [[package]]
 name = "swb-core"
-version = "0.1.0"
+version = "2.2.0"
 dependencies = [
+ "libc",
  "numpy",
  "pyo3",
  "rayon",
  "serde",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

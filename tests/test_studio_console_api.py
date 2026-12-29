@@ -106,8 +106,8 @@ def test_studio_overview_real_data_contract(studio_server) -> None:
 
     proj = body["project"]
     assert proj["name"] == "SVWB Studio"
-    assert proj["engine_cards"] == 997
-    assert proj["vocab_capacity"] == 1024
+    assert proj["engine_cards"] == 1064
+    assert proj["vocab_capacity"] == 2048
     assert isinstance(proj["git_branch"], str) and proj["git_branch"]
     assert isinstance(proj["git_head"], str) and proj["git_head"]
     assert proj["data_isolated_from_git"] is True
@@ -120,8 +120,8 @@ def test_studio_overview_real_data_contract(studio_server) -> None:
 
     kpis = body["kpis"]
     assert set(kpis.keys()) == OVERVIEW_KPI_KEYS
-    assert kpis["engine_cards"] == 997
-    assert kpis["vocab_capacity"] == 1024
+    assert kpis["engine_cards"] == 1064
+    assert kpis["vocab_capacity"] == 2048
     assert kpis["passed_models"] >= 10
     assert kpis["total_model_dirs"] >= 16
     assert kpis["ace_decks"] >= 15
@@ -239,11 +239,11 @@ def test_studio_engine_and_card_search_strict_schema(studio_server) -> None:
     code, eng = _http_json(f"{base_url}/api/studio/engine")
     assert code == 200
     assert eng["ok"] is True
-    assert eng["engine_cards"] == 997
-    assert eng["vocab_capacity"] == 1024
-    assert eng["remaining_slots"] == 27
+    assert eng["engine_cards"] == 1064
+    assert eng["vocab_capacity"] == 2048
+    assert eng["remaining_slots"] == 2048 - 1064
     assert eng["jp_card_names_count"] == 233
-    assert len(eng["set_10011_cards"]) == 15
+    assert len(eng["set_10011_cards"]) >= 78
     assert len(eng["class_distribution"]) == 8
     assert eng["unknown_summary"]["unique_types"] > 0
     assert len(eng["unknown_cards"]) == eng["unknown_summary"]["unique_types"]
@@ -258,8 +258,8 @@ def test_studio_engine_and_card_search_strict_schema(studio_server) -> None:
     code_s, res_s = _http_json(f"{base_url}/api/studio/engine/cards?set_id=10011&limit=20")
     assert code_s == 200
     assert res_s["ok"] is True
-    assert res_s["total_matched"] == 15
-    assert len(res_s["cards"]) == 15
+    assert res_s["total_matched"] >= 78
+    assert len(res_s["cards"]) == 20
     assert all(set(c.keys()) == ENGINE_CARD_KEYS and c["card_set_id"] == 10011 for c in res_s["cards"])
 
     code_q, res_q = _http_json(

@@ -1,294 +1,104 @@
-//! Information-set determinization: redraw everything the viewer cannot see.
-//!
-//! * the opponent's hand cards that came from their deck unrevealed
-//!   (`origin == Deck`, `source_origin == None`) and the opponent's deck are
-//!   redrawn from a `Belief`;
-//! * the viewer's own deck order is shuffled (unknown to the viewer);
-//! * the engine RNG is reseeded.
-//!
-//! Public cards (tokens, returned, reanimated, transformed cards in hand) keep
-//! their identity. `Belief::Cheat` skips all of this and keeps the true state
-//! including the true RNG — the information upper bound.
+//! Rebuild a search world from one seat's information. Public beliefs
+//! and diagnostic information bounds have separate draw paths. A sampled
+//! world invalidates its decision identity before control returns.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::bundle::Card;
+use crate::bundle::{bundle, Card};
+use crate::engine::EngineError;
 use crate::env::Env;
+use crate::eval::deck_filter_matches;
 use crate::state::*;
+use crate::types::DeckFilter;
 
 use super::rng::Rng;
 
-pub const DECK_SIZE: f64 = 40.0;
+mod belief;
+mod constructed;
+mod copies;
+mod deck;
+mod evidence;
+mod fusion;
+mod oracle;
+mod redraw;
+mod sample;
+mod slots;
 
-#[derive(Clone)]
-pub struct ArchEntry {
-    pub counts: HashMap<i64, u32>,
-    pub cards: Vec<(Card, u32)>,
-    pub log_prior: f64,
-    /// Archetype mean copies, used to top up when the entry runs short.
-    pub filler: Vec<(Card, f64)>,
-}
+use belief::{class_pool, PublicBelief};
+pub use belief::{ArchEntry, ArchPosterior, Belief, SharedBelief, DECK_SIZE};
+use evidence::{fit_evidence, Requirement};
+pub use oracle::{
+    hidden_hand_indices, hidden_material_indices, private_non_deck_hand_indices, private_non_deck_material_indices,
+};
+pub(super) use redraw::apply_known_grants;
+use slots::{LinkedCard, Slots};
 
-#[derive(Clone)]
-pub struct ArchPosterior {
-    pub entries: Vec<ArchEntry>,
-    pub alpha: f64,
-    pub vocab: usize,
-    pub class_pool: Vec<(Card, f64)>,
-}
-
-impl ArchPosterior {
-    pub fn new(entries: Vec<ArchEntry>, alpha: f64) -> Self {
-        let mut pool: HashMap<i64, (Card, f64)> = HashMap::new();
-        for e in &entries {
-            for (c, n) in &e.cards {
-                pool.entry(c.card_id).or_insert((*c, 0.0)).1 += *n as f64;
-            }
-        }
-        let mut class_pool: Vec<(Card, f64)> = pool.into_values().collect();
-        class_pool.sort_by_key(|(c, _)| c.card_id);
-        ArchPosterior { vocab: class_pool.len(), entries, alpha, class_pool }
+/// Only the public subject and its material rule constrain a missing card.
+/// Some tribes (Treasure, Artifact) contain tokens exclusively.
+pub(super) fn material_pool(filter: &DeckFilter, class_id: i64) -> Vec<Card> {
+    let mut pool: Vec<_> = bundle().cards.iter().filter(|c| deck_filter_matches(filter, c)).collect();
+    let in_class = |c: &Card| c.is_collectible && (c.class_id == 0 || c.class_id == class_id);
+    if pool.iter().any(in_class) {
+        pool.retain(in_class);
     }
-
-    pub fn posterior(&self, revealed: &HashMap<i64, u32>) -> Vec<f64> {
-        if self.entries.is_empty() {
-            return vec![];
-        }
-        let denom = (DECK_SIZE + self.alpha * self.vocab as f64).ln();
-        let logs: Vec<f64> = self
-            .entries
-            .iter()
-            .map(|e| {
-                let mut ll = e.log_prior;
-                for (card, k) in revealed {
-                    let n = *e.counts.get(card).unwrap_or(&0) as f64;
-                    ll += *k as f64 * ((n + self.alpha).ln() - denom);
-                }
-                ll
-            })
-            .collect();
-        let m = logs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let w: Vec<f64> = logs.iter().map(|x| (x - m).exp()).collect();
-        let z: f64 = w.iter().sum();
-        w.into_iter().map(|x| x / z).collect()
-    }
-
-    /// Posterior-weighted expected remaining copies per card id given `revealed`.
-    pub fn expected_remaining(&self, revealed: &HashMap<i64, u32>) -> HashMap<i64, f64> {
-        let mut out: HashMap<i64, f64> = HashMap::new();
-        if self.entries.is_empty() {
-            return out;
-        }
-        let probs = self.posterior(revealed);
-        for (e, &p) in self.entries.iter().zip(&probs) {
-            if p <= 0.0 {
-                continue;
-            }
-            for (c, n) in &e.cards {
-                let rem = n.saturating_sub(*revealed.get(&c.card_id).unwrap_or(&0));
-                if rem > 0 {
-                    *out.entry(c.card_id).or_insert(0.0) += p * rem as f64;
-                }
-            }
-        }
-        out
-    }
-
-    pub fn sample_remaining(&self, revealed: &HashMap<i64, u32>, count: usize, rng: &mut Rng) -> Vec<Card> {
-        let w = self.posterior(revealed);
-        let e = &self.entries[rng.weighted(&w)];
-        let mut out = Vec::with_capacity(count + 8);
-        for (c, n) in &e.cards {
-            let k = n.saturating_sub(*revealed.get(&c.card_id).unwrap_or(&0));
-            for _ in 0..k {
-                out.push(*c);
-            }
-        }
-        rng.shuffle(&mut out);
-        out.truncate(count);
-        let filler: &Vec<(Card, f64)> = if e.filler.is_empty() { &self.class_pool } else { &e.filler };
-        let fw: Vec<f64> = filler.iter().map(|(_, x)| *x).collect();
-        while out.len() < count && !filler.is_empty() {
-            out.push(filler[rng.weighted(&fw)].0);
-        }
-        out
-    }
+    pool
 }
-
-pub enum Belief {
-    /// True hidden state, true RNG (information upper bound).
-    Cheat,
-    /// True remaining multiset of the opponent, order and hand split resampled.
-    Oracle,
-    /// Class-only: uniform over the class + neutral pool (3 copies each).
-    Pool(HashMap<i64, Vec<Card>>),
-    /// Library posterior given the opponent's revealed cards.
-    Arch(HashMap<i64, ArchPosterior>),
-}
-
-pub type SharedBelief = Arc<Belief>;
-
-pub fn hidden_hand_indices(env: &Env, owner: i64) -> Vec<usize> {
-    env.core
-        .p(owner)
-        .hand
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.origin == CardOrigin::Deck && c.source_origin.is_none())
-        .map(|(i, _)| i)
-        .collect()
-}
-
-fn hidden_multiset(env: &Env, owner: i64) -> HashMap<i64, u32> {
-    let mut m: HashMap<i64, u32> = HashMap::new();
-    let p = env.core.p(owner);
-    for d in &p.deck {
-        *m.entry(d.card.card_id).or_default() += 1;
-    }
-    for i in hidden_hand_indices(env, owner) {
-        *m.entry(p.hand[i].definition.card_id).or_default() += 1;
-    }
-    m
-}
-
-/// Cards that left `owner`'s hidden zone: initial list minus hidden now.
+/// Public evidence survives determinization. Secret removals, transforms and
+/// burned draws provide no evidence about the identity of the removed card.
 pub fn revealed(env: &Env, owner: i64) -> HashMap<i64, u32> {
-    let mut init: HashMap<i64, u32> = HashMap::new();
-    for c in env.core.deck_lists[owner as usize].iter() {
-        *init.entry(c.card_id).or_default() += 1;
+    let mut seen = HashMap::new();
+    for c in env.core.p(owner).revealed_cards.iter() {
+        *seen.entry(c.card_id).or_default() += 1;
     }
-    let hidden = hidden_multiset(env, owner);
-    init.into_iter()
-        .filter_map(|(c, n)| {
-            let k = n.saturating_sub(*hidden.get(&c).unwrap_or(&0));
-            (k > 0).then_some((c, k))
-        })
-        .collect()
+    seen
 }
 
-pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> Env {
-    determinize_counted(env, viewer, belief, rng).0
-}
-
-pub fn determinize_counted(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> (Env, bool) {
-    let mut w = env.clone();
-    if matches!(belief, Belief::Cheat) {
-        return (w, false);
+/// Both players' public actions may affect the sample. The original
+/// opponent deck, unknown hand identities and hidden RNG are available
+/// only through the explicit diagnostic beliefs.
+pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> Result<Env, EngineError> {
+    if !matches!(viewer, 0 | 1) {
+        return Err(EngineError::Illegal("viewer must be 0 or 1".into()));
     }
-    let opp = 1 - viewer;
-    let hidden = hidden_hand_indices(&w, opp);
-    let n_hand = hidden.len();
-    let count = n_hand + w.core.p(opp).deck.len();
-    let class_id = w.core.player_classes[opp as usize];
-    let pool: Vec<Card> = match belief {
-        Belief::Cheat => unreachable!(),
+    let mut world = env.clone();
+    let public = match belief {
+        Belief::Cheat => {
+            fusion::check_visible(&world, viewer)?;
+            return Ok(world);
+        }
         Belief::Oracle => {
-            let p = w.core.p(opp);
-            let mut v: Vec<Card> = hidden.iter().map(|&i| p.hand[i].definition).collect();
-            v.extend(p.deck.iter().map(|d| d.card));
-            rng.shuffle(&mut v);
-            v
+            fusion::check_visible(&world, viewer)?;
+            oracle::resample(&mut world, 1 - viewer, rng);
+            None
         }
-        Belief::Pool(by_class) => match by_class.get(&class_id) {
-            Some(cards) if !cards.is_empty() => {
-                let mut v = cards.clone();
-                rng.shuffle(&mut v);
-                while v.len() < count {
-                    v.push(cards[rng.below(cards.len())]);
-                }
-                v.truncate(count);
-                v
-            }
-            _ => return (oracle_fallback(env, viewer, rng), true),
-        },
-        Belief::Arch(by_class) => match by_class.get(&class_id) {
-            Some(post) if !post.entries.is_empty() => post.sample_remaining(&revealed(&w, opp), count, rng),
-            _ => return (oracle_fallback(env, viewer, rng), true),
-        },
+        Belief::Pool(cards) => Some(PublicBelief::Pool(cards)),
+        Belief::Arch(arch) => Some(PublicBelief::Arch(arch)),
     };
-    if pool.len() < count {
-        return (oracle_fallback(env, viewer, rng), true);
+    if let Some(public) = public {
+        let opp = 1 - viewer;
+        redact_and_redraw(&mut world, opp, &public, rng)?;
+        // Permuting the same bag must not depend on the actual draw order.
+        world.core.pm(viewer).deck.sort_unstable_by(|a, b| a.public_cmp(b, viewer));
     }
+    world.core.resample_hand_listeners(1 - viewer);
+    rng.shuffle(&mut world.core.pm(viewer).deck);
+    world.core.rng.seed(rng.next_u64());
+    world.invalidate_decision();
+    Ok(world)
+}
+
+fn redact_and_redraw(world: &mut Env, opponent: i64, belief: &PublicBelief<'_>, rng: &mut Rng) -> Result<(), EngineError> {
+    // Draws and linked copies may refer to either publicly known class.
+    if world.core.player_classes.iter().any(|&id| class_pool(id).is_empty())
+        || belief.allowed_cards(world.core.p(opponent).class_id).is_some_and(<[_]>::is_empty)
     {
-        let p = w.core.pm(opp);
-        for (k, &i) in hidden.iter().enumerate() {
-            p.hand[i].definition = pool[k];
-        }
-        for (j, d) in p.deck.iter_mut().enumerate() {
-            d.card = pool[n_hand + j];
-        }
+        return Err(EngineError::Illegal("No public cards for this belief".into()));
     }
-    rng.shuffle(&mut w.core.pm(viewer).deck);
-    w.core.rng.seed(rng.next_u64());
-    (w, false)
-}
-
-fn oracle_fallback(env: &Env, viewer: i64, rng: &mut Rng) -> Env {
-    determinize_counted(env, viewer, &Belief::Oracle, rng).0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bundle::load_bundle;
-    use crate::env::deck_from_ids;
-
-    fn test_env() -> (Env, Vec<Card>) {
-        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/data/bundle.json");
-        let b = load_bundle(data).unwrap();
-        let c1: Vec<i64> = b
-            .cards
-            .iter()
-            .filter(|c| c.is_collectible && (c.class_id == 1 || c.class_id == 0))
-            .take(14)
-            .flat_map(|c| [c.card_id; 3])
-            .take(40)
-            .collect();
-        let c2: Vec<i64> = b
-            .cards
-            .iter()
-            .filter(|c| c.is_collectible && (c.class_id == 2 || c.class_id == 0))
-            .take(14)
-            .flat_map(|c| [c.card_id; 3])
-            .take(40)
-            .collect();
-        let d1 = deck_from_ids(&c1).unwrap();
-        let d2 = deck_from_ids(&c2).unwrap();
-        let mut env = Env::new(d1, 1, d2.clone(), 2, 42);
-        env.reset(42).unwrap();
-        (env, d2)
-    }
-
-    #[test]
-    fn arch_belief_counts_fallback_when_class_missing() {
-        let (env, opp_deck) = test_env();
-        let mut counts: HashMap<i64, u32> = HashMap::new();
-        for c in &opp_deck {
-            *counts.entry(c.card_id).or_default() += 1;
-        }
-        let cards: Vec<(Card, u32)> = opp_deck
-            .iter()
-            .copied()
-            .fold(HashMap::<i64, (Card, u32)>::new(), |mut acc, c| {
-                acc.entry(c.card_id).or_insert((c, 0)).1 += 1;
-                acc
-            })
-            .into_values()
-            .collect();
-        let entry = ArchEntry { counts, cards, log_prior: 0.0, filler: vec![] };
-        let post = ArchPosterior::new(vec![entry], 0.05);
-
-        // Opponent is class 2; belief only configured for class 1 -> fallback = true.
-        let mut missing_map = HashMap::new();
-        missing_map.insert(1, post.clone());
-        let (_, fb_missing) = determinize_counted(&env, 0, &Belief::Arch(missing_map), &mut Rng::new(7));
-        assert!(fb_missing, "missing opponent class must trigger belief fallback");
-
-        // Belief configured for class 2 -> fallback = false.
-        let mut hit_map = HashMap::new();
-        hit_map.insert(2, post);
-        let (_, fb_hit) = determinize_counted(&env, 0, &Belief::Arch(hit_map), &mut Rng::new(7));
-        assert!(!fb_hit, "configured opponent class must not trigger belief fallback");
-    }
+    redraw::public_provenance(world, opponent);
+    let slots = Slots::collect(world, opponent, belief, rng)?;
+    let mut draws = sample::draw(world, &slots, belief, rng);
+    let copies = copies::draw(world, &slots, &draws.pool, belief, rng)?;
+    redraw::install(world, slots, &mut draws, copies, belief, rng);
+    Ok(())
 }

@@ -1,28 +1,119 @@
-//! Persistent worker pool stepping N games in place.
-//!
-//! Each worker owns a contiguous chunk of games for the pool's lifetime, so a
-//! step is one message per worker plus one completion each: no thread
-//! creation and no allocation. Outputs are written straight into
-//! caller-provided buffers (numpy arrays, later pinned host memory).
-
+//! Batch execution with borrowed outputs and deterministic per-slot resets.
+//! No pointer addresses cross the worker boundary.
+#![forbid(unsafe_code)]
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::bundle::Card;
 use crate::engine::EngineError;
 use crate::env::{Env, ACTION_SIZE};
 use crate::obs::{self, OBS_SIZE, OBS_V3_SIZE, ORACLE_OBS_SIZE};
+use crate::obs_v4::{self, ObsV4Unknown, OBS_V4_SIZE, ORACLE_V4_SIZE};
 use crate::state::Phase;
+
+mod buffers;
+mod pool;
+mod visited;
+pub use buffers::{Bufs, Layout, ObsFormat, OracleFormat, Step};
+pub use pool::{DeckPair, Pool};
+use visited::{bit_get, bit_set, obs_hash, xxh64_round};
+
+/// `visited` keys are already full-width XXH64 state hashes; hashing them a
+/// second time with SipHash is pure overhead in the step hot loop.
+#[derive(Default)]
+struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ b as u64;
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+type VisitedMap = HashMap<u64, [u64; 2], BuildHasherDefault<IdentityHasher>>;
+
+const INLINE_VISITED: usize = 8;
+
+/// Small inline table for per-turn anti-loop states, spilling to a HashMap
+/// only on unusually long turns (>8 distinct states). Zero heap allocation on
+/// common turns.
+struct VisitedTable {
+    inline: [(u64, [u64; 2]); INLINE_VISITED],
+    len: u8,
+    overflow: Option<VisitedMap>,
+}
+
+impl Default for VisitedTable {
+    fn default() -> Self {
+        Self { inline: [(0, [0; 2]); INLINE_VISITED], len: 0, overflow: None }
+    }
+}
+
+impl VisitedTable {
+    #[inline]
+    fn clear(&mut self) {
+        self.len = 0;
+        if let Some(map) = &mut self.overflow {
+            map.clear();
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: u64) -> Option<&[u64; 2]> {
+        for &(k, ref v) in &self.inline[..self.len as usize] {
+            if k == key {
+                return Some(v);
+            }
+        }
+        self.overflow.as_ref().and_then(|m| m.get(&key))
+    }
+
+    #[inline]
+    fn record(&mut self, key: u64, act: usize) {
+        let n = self.len as usize;
+        for &mut (k, ref mut v) in &mut self.inline[..n] {
+            if k == key {
+                bit_set(v, act);
+                return;
+            }
+        }
+        if n < INLINE_VISITED {
+            let mut bits = [0u64; 2];
+            bit_set(&mut bits, act);
+            self.inline[n] = (key, bits);
+            self.len = (n + 1) as u8;
+            return;
+        }
+        let map = self.overflow.get_or_insert_with(VisitedMap::default);
+        bit_set(map.entry(key).or_default(), act);
+    }
+}
 
 pub struct Slot {
     pub env: Env,
     pub seed: u64,
     pub episodes: u64,
     pub error: u8,
+    /// Result of the last step, retained across the automatic reset.
+    pub last_truncated: bool,
+    /// Clock after resolving a terminal action, before automatic reset.
+    pub terminal_turn: Option<i64>,
     pub turn_key: (i64, i64, i64),
-    pub visited: HashMap<u64, [u64; 2]>,
+    /// A failed reset/encoder may leave an unfinished game. No further
+    /// steps are accepted for this row until reset or reconfiguration.
+    needs_reset: bool,
+    visited: VisitedTable,
     pub last_hash: u64,
 }
 
@@ -33,10 +124,17 @@ impl Slot {
             seed,
             episodes: 0,
             error: 0,
+            last_truncated: false,
+            terminal_turn: None,
             turn_key: (-1, -1, -1),
-            visited: HashMap::new(),
+            needs_reset: false,
+            visited: VisitedTable::default(),
             last_hash: 0,
         }
+    }
+
+    pub fn is_quarantined(&self) -> bool {
+        self.needs_reset
     }
 
     fn clear_turn_mem(&mut self) {
@@ -44,59 +142,53 @@ impl Slot {
         self.visited.clear();
         self.last_hash = 0;
     }
-}
 
-/// Raw output/input pointers for one call. The caller keeps the buffers alive
-/// and blocks until every worker reports completion; chunks are disjoint.
-#[derive(Clone, Copy)]
-pub struct Bufs {
-    pub obs: usize,
-    pub oracle: usize,
-    pub mask: usize,
-    pub rew: usize,
-    pub done: usize,
-    pub dp: usize,
-    pub acts: usize,
-    pub obs_stride: usize,
-    pub start: usize,
-    pub end: usize,
-    pub anti_loop: bool,
-}
-
-#[inline]
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+    fn replace(&mut self, env: Env, seed: u64) {
+        self.env = env;
+        self.seed = seed;
+        self.needs_reset = false;
+        self.error = 0;
+        self.last_truncated = false;
+        self.terminal_turn = None;
+        self.clear_turn_mem();
     }
-    h
-}
 
-#[inline]
-fn bit_get(bits: &[u64; 2], idx: usize) -> bool {
-    if idx < 64 {
-        (bits[0] >> idx) & 1 != 0
-    } else if idx < 128 {
-        (bits[1] >> (idx - 64)) & 1 != 0
-    } else {
-        false
+    fn advance(
+        &mut self,
+        act: i64,
+        reward: &mut f32,
+        done: &mut u8,
+        anti_loop: bool,
+        stride: u64,
+    ) -> Result<(), EngineError> {
+        *reward = 0.0;
+        *done = 0;
+        if anti_loop && self.last_hash != 0 && act >= 0 {
+            self.visited.record(self.last_hash, act as usize);
+        }
+        let action = usize::try_from(act).unwrap_or(ACTION_SIZE);
+        let finished = match self.env.step(action) {
+            Ok(out) => {
+                *reward = out.reward;
+                self.error = 0;
+                self.last_truncated = out.truncated;
+                self.terminal_turn = out.terminated.then(|| self.env.core.turn());
+                out.terminated || out.truncated
+            }
+            Err(e) => {
+                self.error = err_code(&e);
+                true
+            }
+        };
+        if finished {
+            *done = 1;
+            self.episodes += 1;
+            self.seed = self.seed.wrapping_add(stride);
+            self.clear_turn_mem();
+            self.env.reset(self.seed)?;
+        }
+        Ok(())
     }
-}
-
-#[inline]
-fn bit_set(bits: &mut [u64; 2], idx: usize) {
-    if idx < 64 {
-        bits[0] |= 1u64 << idx;
-    } else if idx < 128 {
-        bits[1] |= 1u64 << (idx - 64);
-    }
-}
-
-enum Job {
-    Reset(Bufs),
-    Step(Bufs),
-    Stop,
 }
 
 pub fn err_code(e: &EngineError) -> u8 {
@@ -107,266 +199,75 @@ pub fn err_code(e: &EngineError) -> u8 {
     }
 }
 
-fn write_obs_mask(s: &mut Slot, obs_out: &mut [u8], oracle_out: Option<&mut [u8]>, mask_out: &mut [u8], anti_loop: bool) -> u8 {
-    match s.env.action_mask() {
-        Ok(m) => {
-            let mut legal_cnt = 0usize;
-            for (o, b) in mask_out.iter_mut().zip(m.iter()) {
-                let v = *b as u8;
-                *o = v;
-                legal_cnt += v as usize;
-            }
-            let dp = s.env.decision_player();
-            if obs_out.len() >= OBS_V3_SIZE {
-                obs::encode_v3(&s.env.core, dp, obs_out);
-            } else {
-                obs::encode(&s.env.core, dp, obs_out);
-            }
-            if let Some(or_buf) = oracle_out {
-                obs::encode_oracle(&s.env.core, dp, or_buf);
-            }
-            if anti_loop && s.env.core.state.phase != Phase::Mulligan {
-                let tk = (s.env.core.turn(), s.env.core.state.active_player, dp);
-                if s.turn_key != tk {
-                    s.turn_key = tk;
-                    s.visited.clear();
-                }
-                let h = fnv1a_64(&obs_out[..OBS_SIZE]);
-                s.last_hash = h;
-                if let Some(tried) = s.visited.get(&h) {
-                    let mut remaining = 0usize;
-                    for a in 0..ACTION_SIZE {
-                        if mask_out[a] != 0 && !bit_get(tried, a) {
-                            remaining += 1;
-                        }
-                    }
-                    if remaining > 0 && remaining < legal_cnt {
-                        for a in 0..ACTION_SIZE {
-                            if bit_get(tried, a) {
-                                mask_out[a] = 0;
-                            }
-                        }
-                    }
-                }
-            } else {
-                s.last_hash = 0;
-            }
-            0
+fn write_obs_mask(
+    s: &mut Slot,
+    b: &Layout<'_>,
+    obs_out: &mut [u8],
+    oracle_out: Option<&mut [u8]>,
+    mask_out: &mut [u8],
+) -> Result<(), EngineError> {
+    let legal_cnt = {
+        let m = s.env.action_mask_ref()?;
+        let mut cnt = 0usize;
+        for (o, &bit) in mask_out.iter_mut().zip(m.iter()) {
+            let v = bit as u8;
+            *o = v;
+            cnt += v as usize;
         }
-        Err(_) => {
-            mask_out.fill(0);
-            obs_out.fill(0);
-            if let Some(or_buf) = oracle_out {
-                or_buf.fill(0);
-            }
-            3
-        }
-    }
-}
-
-/// # Safety
-/// `b` must point to buffers sized for `[b.start..b.end)` and `gi` must lie in
-/// `[b.start..b.end)` inside this worker's disjoint chunk.
-unsafe fn slices(b: &Bufs, gi: usize) -> (&'static mut [u8], Option<&'static mut [u8]>, &'static mut [u8]) {
-    let li = gi - b.start;
-    let o = std::slice::from_raw_parts_mut((b.obs as *mut u8).add(li * b.obs_stride), b.obs_stride);
-    let or = if b.oracle != 0 {
-        Some(std::slice::from_raw_parts_mut((b.oracle as *mut u8).add(li * ORACLE_OBS_SIZE), ORACLE_OBS_SIZE))
-    } else {
-        None
+        cnt
     };
-    let m = std::slice::from_raw_parts_mut((b.mask as *mut u8).add(li * ACTION_SIZE), ACTION_SIZE);
-    (o, or, m)
-}
-
-fn run_worker(chunk: Arc<Mutex<Vec<Slot>>>, offset: usize, stride: u64, rx: Receiver<Job>, done: Sender<()>) {
-    while let Ok(job) = rx.recv() {
-        match job {
-            Job::Stop => break,
-            Job::Reset(b) => {
-                let mut g = chunk.lock().unwrap();
-                let lo = b.start.saturating_sub(offset).min(g.len());
-                let hi = b.end.saturating_sub(offset).min(g.len());
-                for k in lo..hi {
-                    let s = &mut g[k];
-                    let seed = s.seed;
-                    s.clear_turn_mem();
-                    let (o, or, m) = unsafe { slices(&b, offset + k) };
-                    s.error = match s.env.reset(seed) {
-                        Ok(()) => write_obs_mask(s, o, or, m, b.anti_loop),
-                        Err(e) => err_code(&e),
-                    };
-                    if b.dp != 0 {
-                        let li = (offset + k) - b.start;
-                        unsafe {
-                            *(b.dp as *mut u8).add(li) = s.env.decision_player() as u8;
-                        }
+    let dp = s.env.decision_player();
+    let enc_res: Result<(), EngineError> = match b.obs_format {
+        ObsFormat::V2 => obs::encode_with_page(&s.env.core, dp, s.env.graveyard_page, obs_out),
+        ObsFormat::V3 => obs::encode_v3_with_page(&s.env.core, dp, s.env.graveyard_page, obs_out),
+        ObsFormat::V4 => {
+            let fallback;
+            let unknown = if let Some(u) = b.v4_unknown.or(s.env.v4_unknown.as_ref()) {
+                u
+            } else {
+                fallback = ObsV4Unknown { format_id: b.format_id, ..ObsV4Unknown::default() };
+                &fallback
+            };
+            obs_v4::encode_v4_prepared(&s.env, dp, unknown, obs_out)
+        }
+    };
+    enc_res?;
+    if let Some(or_buf) = oracle_out {
+        let or_res: Result<(), EngineError> = match b.oracle_format {
+            OracleFormat::V3 => obs::encode_oracle(&s.env.core, dp, or_buf),
+            OracleFormat::V4 => obs_v4::encode_oracle_v4(&s.env.core, dp, false, or_buf),
+            OracleFormat::None => Ok(()),
+        };
+        or_res?;
+    }
+    if b.anti_loop && s.env.core.state.phase() != Phase::Mulligan {
+        let tk = (s.env.core.turn(), s.env.core.state.active_player(), dp);
+        if s.turn_key != tk {
+            s.turn_key = tk;
+            s.visited.clear();
+        }
+        // The same V2 prefix can describe different V3 fusion
+        // sources, materials or selected options. Use the public
+        // decision as presented, before clearing any tried bits.
+        let h = xxh64_round(obs_hash(obs_out), obs_hash(mask_out));
+        s.last_hash = h;
+        if let Some(tried) = s.visited.get(h) {
+            let remaining = mask_out.iter().enumerate().filter(|&(a, &legal)| legal != 0 && !bit_get(tried, a)).count();
+            if remaining > 0 && remaining < legal_cnt {
+                for (a, bit) in mask_out.iter_mut().enumerate() {
+                    if bit_get(tried, a) {
+                        *bit = 0;
                     }
                 }
             }
-            Job::Step(b) => {
-                let mut g = chunk.lock().unwrap();
-                let lo = b.start.saturating_sub(offset).min(g.len());
-                let hi = b.end.saturating_sub(offset).min(g.len());
-                for k in lo..hi {
-                    let s = &mut g[k];
-                    let gi = offset + k;
-                    let li = gi - b.start;
-                    let act = unsafe { *(b.acts as *const i64).add(li) };
-                    let rew = unsafe { &mut *(b.rew as *mut f32).add(li) };
-                    let dn = unsafe { &mut *(b.done as *mut u8).add(li) };
-                    let dp = unsafe { &mut *(b.dp as *mut u8).add(li) };
-                    *rew = 0.0;
-                    *dn = 0;
-                    if b.anti_loop && s.last_hash != 0 && act >= 0 {
-                        let entry = s.visited.entry(s.last_hash).or_insert([0u64; 2]);
-                        bit_set(entry, act as usize);
-                    }
-                    let finished = match s.env.step(act.max(0) as usize) {
-                        Ok(out) => {
-                            *rew = out.reward;
-                            s.error = 0;
-                            out.terminated || out.truncated
-                        }
-                        Err(e) => {
-                            s.error = err_code(&e);
-                            true
-                        }
-                    };
-                    if finished {
-                        *dn = 1;
-                        s.episodes += 1;
-                        s.seed = s.seed.wrapping_add(stride);
-                        s.clear_turn_mem();
-                        let seed = s.seed;
-                        if let Err(e) = s.env.reset(seed) {
-                            s.error = err_code(&e);
-                        }
-                    }
-                    let (o, or, m) = unsafe { slices(&b, gi) };
-                    let w = write_obs_mask(s, o, or, m, b.anti_loop);
-                    if w != 0 {
-                        s.error = w;
-                    }
-                    *dp = s.env.decision_player() as u8;
-                }
-            }
         }
-        if done.send(()).is_err() {
-            break;
-        }
+    } else {
+        s.last_hash = 0;
     }
+    Ok(())
 }
 
-pub struct Pool {
-    pub n: usize,
-    chunks: Vec<Arc<Mutex<Vec<Slot>>>>,
-    offsets: Vec<usize>,
-    txs: Vec<Sender<Job>>,
-    /// Also serializes calls: one batch operation at a time.
-    done_rx: Mutex<Receiver<()>>,
-    handles: Vec<JoinHandle<()>>,
-}
-
-impl Pool {
-    pub fn new(slots: Vec<Slot>, threads: usize) -> Pool {
-        let n = slots.len();
-        let threads = threads.max(1).min(n.max(1));
-        let per = n.div_ceil(threads).max(1);
-        let (done_tx, done_rx) = channel();
-        let mut chunks = vec![];
-        let mut offsets = vec![];
-        let mut txs = vec![];
-        let mut handles = vec![];
-        let mut it = slots.into_iter();
-        let mut offset = 0;
-        while offset < n {
-            let chunk: Vec<Slot> = it.by_ref().take(per).collect();
-            let len = chunk.len();
-            let arc = Arc::new(Mutex::new(chunk));
-            let (tx, rx) = channel();
-            let (a2, dtx) = (arc.clone(), done_tx.clone());
-            let off = offset;
-            handles.push(
-                std::thread::Builder::new()
-                    .name(format!("swb-core-{}", handles.len()))
-                    .spawn(move || run_worker(a2, off, n as u64, rx, dtx))
-                    .expect("spawn worker"),
-            );
-            chunks.push(arc);
-            offsets.push(offset);
-            txs.push(tx);
-            offset += len;
-        }
-        Pool { n, chunks, offsets, txs, done_rx: Mutex::new(done_rx), handles }
-    }
-
-    fn run(&self, make: impl Fn() -> Job) {
-        let done = self.done_rx.lock().unwrap();
-        for tx in &self.txs {
-            tx.send(make()).expect("worker alive");
-        }
-        for _ in 0..self.txs.len() {
-            done.recv().expect("worker alive");
-        }
-    }
-
-    /// # Safety
-    /// Buffers must hold `n * OBS_SIZE` / `n * ACTION_SIZE` bytes and stay
-    /// alive until this returns.
-    pub unsafe fn reset(&self, b: Bufs) {
-        self.run(|| Job::Reset(b));
-    }
-
-    /// # Safety
-    /// As [`Pool::reset`], plus `acts`, `rew`, `done`, `dp` of length `n`.
-    pub unsafe fn step(&self, b: Bufs) {
-        self.run(|| Job::Step(b));
-    }
-
-    pub fn with_slot<T>(&self, i: usize, f: impl FnOnce(&Slot) -> T) -> Option<T> {
-        let c = self.offsets.iter().rposition(|&o| o <= i)?;
-        let g = self.chunks[c].lock().unwrap();
-        g.get(i - self.offsets[c]).map(f)
-    }
-
-    /// Replace decks, classes, and seed of a single slot in place without
-    /// rebuilding the worker thread pool.
-    pub fn reconfigure_slot(&self, i: usize, deck_a: Vec<Card>, class_a: i64, deck_b: Vec<Card>, class_b: i64, seed: u64) -> bool {
-        let Some(c) = self.offsets.iter().rposition(|&o| o <= i) else {
-            return false;
-        };
-        let mut g = self.chunks[c].lock().unwrap();
-        let Some(s) = g.get_mut(i - self.offsets[c]) else {
-            return false;
-        };
-        s.env = Env::new(deck_a, class_a, deck_b, class_b, seed);
-        s.seed = seed;
-        s.error = 0;
-        s.clear_turn_mem();
-        true
-    }
-
-    pub fn each_slot(&self, mut f: impl FnMut(&Slot)) {
-        for c in &self.chunks {
-            for s in c.lock().unwrap().iter() {
-                f(s);
-            }
-        }
-    }
-
-    pub fn threads(&self) -> usize {
-        self.txs.len()
-    }
-}
-
-impl Drop for Pool {
-    fn drop(&mut self) {
-        for tx in &self.txs {
-            let _ = tx.send(Job::Stop);
-        }
-        for h in self.handles.drain(..) {
-            let _ = h.join();
-        }
-    }
-}
+#[cfg(test)]
+mod decision_tests;
+#[cfg(test)]
+mod pool_tests;

@@ -14,7 +14,9 @@ from typing import Any, Protocol
 import numpy as np
 
 from svwb_ai import swb_core
+from svwb_ai.brain.mulligan_weights import load_mulligan_weights
 from svwb_ai.brain.profiler import OpponentProfiler
+from svwb_ai.brain.ward_combat import estimate_board_threat
 from svwb_ai.cards.master_sync import CardNormalizer
 from svwb_ai.decks.registry import DeckRegistry, _cosine_multiset
 from svwb_ai.rl import ensure_bundle_loaded
@@ -1038,6 +1040,40 @@ class BrainRouter:
         route, srv = self._resolve_route(my_class, my_deck_cards)
         return route.routed_model, srv
 
+    def _detect_inflection_tier(
+        self,
+        game: swb_core.Game,
+        legal_count: int,
+        live_view_dict: Mapping[str, Any] | None,
+    ) -> str:
+        """Cost Guard 高价值拐点探测器：识别进化/抉择/低血/强场面交火等关键拐点以分配更深搜索预算。"""
+        try:
+            obs = np.frombuffer(game.observation_v3(game.decision_player), dtype=np.uint8)
+            phase = int(obs[1])
+            my_hp = int(obs[4])
+            opp_hp = int(obs[5])
+            turn = int(obs[0])
+            me_evo = int(obs[9]) + int(obs[10])
+        except Exception:
+            return "normal"
+
+        if phase == 2 or my_hp <= 12 or opp_hp <= 12:
+            return "inflection"
+
+        if isinstance(live_view_dict, Mapping):
+            threat = estimate_board_threat(live_view_dict)
+            if (
+                threat["opp_board_lethal_threat"]
+                or threat["my_board_lethal"]
+                or threat["opp_board_counter_damage"] >= 8
+                or (me_evo > 0 and turn >= 4 and (threat["opp_ward_count"] > 0 or legal_count >= 10))
+            ):
+                return "inflection"
+
+        if turn <= 2 and legal_count <= 3 and my_hp >= 18 and opp_hp >= 18:
+            return "trivial"
+        return "normal"
+
     def _select_budget(
         self,
         time_budget_ms: int,
@@ -1045,32 +1081,41 @@ class BrainRouter:
         has_net: bool,
         *,
         is_mulligan: bool = False,
+        inflection_tier: str = "normal",
     ) -> tuple[int, int, bool]:
-        """根据剩余预算、开局换牌与分支复杂度自适应缩放，确保 256x4 模型在 CPU 下仍严控在 1.5s 内。"""
+        """根据剩余预算、开局换牌与 Cost Guard 拐点级别自适应缩放，确保模型在 CPU 下稳控延迟且关键回合深搜。"""
         budget = max(200, int(time_budget_ms))
         if is_mulligan:
             if has_net:
                 return (2, 6, False) if budget <= 700 else (3, 8, False)
             return (4, 8, False) if budget <= 700 else (6, 10, False)
+        if inflection_tier == "trivial" and budget <= 1500:
+            return (3, 8, False) if has_net else (4, 10, False)
         if has_net:
             if budget <= 650:
-                return 3, 8, False
-            if budget <= 1150:
-                return 4, 10, True
-            if budget <= 1450:
-                return (4, 10, True) if legal_count >= 10 else (5, 10, True)
-            return 6, 12, True
+                w, b, r = 3, 8, False
+            elif budget <= 1150:
+                w, b, r = 4, 10, True
+            elif budget <= 1450:
+                w, b, r = (4, 10, True) if legal_count >= 10 else (5, 10, True)
+            else:
+                w, b, r = 6, 12, True
+            if inflection_tier == "inflection" and budget >= 900:
+                return min(8, w + 2), min(16, b + 4), True
+            return w, b, r
         if budget <= 500:
-            return 6, 12, False
-        if budget <= 950:
-            return 6, 12, True
-        if budget <= 1350:
-            if legal_count >= 12:
-                return 6, 12, True
-            return 8, 16, True
-        if legal_count >= 16:
-            return 8, 14, True
-        return 10, 20, True
+            w, b, r = 6, 12, False
+        elif budget <= 950:
+            w, b, r = 6, 12, True
+        elif budget <= 1350:
+            w, b, r = (6, 12, True) if legal_count >= 12 else (8, 16, True)
+        elif legal_count >= 16:
+            w, b, r = 8, 14, True
+        else:
+            w, b, r = 10, 20, True
+        if inflection_tier == "inflection" and budget >= 900:
+            return min(12, w + 2), min(24, b + 4), True
+        return w, b, r
 
     def _model_gate_failed(self, model_id: str) -> bool:
         """无报告、报告损坏、deck_id 不匹配、权重缺失或 passed!=True 一律判定未通过准入。"""
@@ -1146,12 +1191,18 @@ class BrainRouter:
         full_depth: bool = False,
         model_version: str = "",
         uncertain_opp_class: bool = False,
+        deck_hint: str | None = None,
     ) -> swb_core.Teacher:
         del opp_class  # 全职业信念已在创建时一次性绑定，不再按单职业覆盖整表
         use_full = bool(full_depth or self._high_strength)
         use_uncertain = bool(uncertain_opp_class)
         ver = model_version or self._model_version_tag(routed_model)
-        key = (routed_model, ver, worlds, beam, reply, use_full, use_uncertain)
+        resolved_hint = (
+            deck_hint
+            if deck_hint and deck_hint not in (PURE_SEARCH_MODEL_ID, LEGACY_PURE_SEARCH_MODEL_ID)
+            else (routed_model if routed_model not in (PURE_SEARCH_MODEL_ID, LEGACY_PURE_SEARCH_MODEL_ID) else None)
+        )
+        key = (routed_model, ver, worlds, beam, reply, use_full, use_uncertain, resolved_hint or "")
         teacher = self._teacher_cache.get(key)
         if teacher is None:
             has_net = net_server is not None
@@ -1220,6 +1271,16 @@ class BrainRouter:
                 else self._bind_teacher_belief(teacher)
             )
             if bound:
+                set_mw = getattr(teacher, "set_mulligan_weights", None)
+                if callable(set_mw):
+                    mw = load_mulligan_weights(resolved_hint)
+                    if mw:
+                        try:
+                            if getattr(teacher, "mulligan_keep_cost", 3) < 0:
+                                teacher.mulligan_keep_cost = 3
+                            set_mw(mw)
+                        except Exception:
+                            pass
                 self._teacher_cache[key] = teacher
         return teacher
 
@@ -1507,11 +1568,17 @@ class BrainRouter:
             and max(legal) == GRAVEYARD_PREV_PAGE - 1
         )
         remaining_budget = max(200, int(time_budget_ms) - int((time.perf_counter() - t0) * 1000.0))
+        inflection_tier = (
+            "normal"
+            if is_mulligan
+            else self._detect_inflection_tier(game, len(legal), effective_spec)
+        )
         worlds, beam, use_reply = self._select_budget(
             remaining_budget,
             legal_count=len(legal),
             has_net=(net_server is not None),
             is_mulligan=is_mulligan,
+            inflection_tier=inflection_tier,
         )
         use_full = bool(self._high_strength or remaining_budget >= 2000)
         uncertain_opp_class = bool(opp_profile.class_uncertain)
@@ -1527,9 +1594,10 @@ class BrainRouter:
                 full_depth=use_full,
                 model_version=model_version,
                 uncertain_opp_class=uncertain_opp_class,
+                deck_hint=candidate_model,
             )
         except TypeError:
-            # 兼容测试桩对 _get_teacher 进行 monkeypatch 且未声明 uncertain_opp_class 参数的场景
+            # 兼容测试桩对 _get_teacher 进行 monkeypatch 且未声明新增参数的场景
             teacher = self._get_teacher(
                 routed_model=routed_model,
                 net_server=net_server,
@@ -1585,6 +1653,7 @@ class BrainRouter:
                     full_depth=use_full,
                     model_version=model_version,
                     uncertain_opp_class=uncertain_opp_class,
+                    deck_hint=candidate_model,
                 )
                 an = pure_teacher.analyze(game)
             elif nan_delta > 0:
@@ -1624,6 +1693,7 @@ class BrainRouter:
                         full_depth=use_full,
                         model_version=model_version,
                         uncertain_opp_class=uncertain_opp_class,
+                        deck_hint=candidate_model,
                     )
                     an = pure_teacher.analyze(game)
                 else:

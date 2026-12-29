@@ -255,7 +255,7 @@ class MatchLedger:
             kind = "amulet" if ctype == "护符" else "unit"
             if fc.unique_id not in tracker.seen_board_uids:
                 tracker.seen_board_uids.add(fc.unique_id)
-                if kind == "unit":
+                if kind == "unit" and ctype == "随从":
                     tracker.entered.append(base_cid)
             next_board_map[fc.unique_id] = (base_cid, kind)
 

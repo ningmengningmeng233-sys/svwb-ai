@@ -58,7 +58,8 @@ class DistillConfig:
     d_model: int = 192
     n_layers: int = 3
     nhead: int | None = None
-    vocab_size: int = 1024
+    vocab_size: int = 2048
+    card_id_dropout: float = 0.15
     use_discrete_hand_emb: bool = False
     amp: bool = True
     device: str | None = None
@@ -845,6 +846,7 @@ def _train_distill_model(
         nhead=cfg.nhead,
         action_dim=ACTION_DIM,
         use_discrete_hand_emb=bool(cfg.use_discrete_hand_emb),
+        card_id_dropout=float(cfg.card_id_dropout),
     ).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
@@ -1170,6 +1172,7 @@ def _build_train_fingerprint(
             "n_layers": int(cfg.n_layers),
             "nhead": cfg.nhead,
             "use_discrete_hand_emb": bool(cfg.use_discrete_hand_emb),
+            "card_id_dropout": float(cfg.card_id_dropout),
         },
         "batch_size": int(cfg.batch_size),
         "lr": float(cfg.lr),

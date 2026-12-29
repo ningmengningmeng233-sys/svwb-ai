@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -116,6 +117,7 @@ class _BundleMeta:
     emblem_ids: frozenset[str]
     emblem_by_source_card: dict[int, str]
     faith_source_cards: frozenset[int]
+    faith_by_id: dict[str, int]
     clue_cards: frozenset[int]
     spellboost_cost_cards: frozenset[int]
     cn_name_to_id: dict[str, int]
@@ -144,11 +146,16 @@ def _get_bundle_meta(bundle_path_str: str) -> _BundleMeta:
                         emblem_by_src.setdefault(int(scid), eid)
 
     faith_srcs: set[int] = set()
+    faith_by_id: dict[str, int] = {}
     if isinstance(raw, dict):
         for item in raw.get("faith_defs") or []:
             fdef = item[1] if isinstance(item, list) and len(item) == 2 else item
             if isinstance(fdef, dict) and fdef.get("source_card_id") is not None:
-                faith_srcs.add(int(fdef["source_card_id"]))
+                scid = int(fdef["source_card_id"])
+                faith_srcs.add(scid)
+                fid = str(fdef.get("faith_id") or fdef.get("id") or "").strip()
+                if fid:
+                    faith_by_id[fid] = scid
 
     clue_cards: set[int] = set()
     sb_cost_cards: set[int] = set()
@@ -174,6 +181,7 @@ def _get_bundle_meta(bundle_path_str: str) -> _BundleMeta:
         emblem_ids=frozenset(emblem_ids),
         emblem_by_source_card=emblem_by_src,
         faith_source_cards=frozenset(faith_srcs),
+        faith_by_id=faith_by_id,
         clue_cards=frozenset(clue_cards),
         spellboost_cost_cards=frozenset(sb_cost_cards),
         cn_name_to_id=cn_name_to_id,
@@ -503,11 +511,13 @@ def _map_board_entry(
 
     attacks_done = _as_int(raw_bc.get("attacksThisTurn"), 0)
     max_attacks = max(kw_max_attacks, 2 if raw_bc.get("tempAttack2") else 1)
-    attacked = attacks_done >= max_attacks
+    attacks_remaining = max(0, max_attacks - attacks_done)
+    attacked = attacks_remaining <= 0
 
     evolved = bool(raw_bc.get("isEvolved") or raw_bc.get("isSuperEvolved"))
     super_evolved = bool(raw_bc.get("isSuperEvolved"))
     cant_attack = bool(raw_bc.get("cantAttack")) or kw_cant_atk
+    summoned_this_turn = bool(raw_bc.get("playedThisTurn", False))
 
     kw_removed: list[str] = []
     if raw_bc.get("abilitiesLost"):
@@ -515,22 +525,39 @@ def _map_board_entry(
             if pk in VALID_RT_KEYWORDS and pk not in kws:
                 kw_removed.append(pk)
 
+    eff_kws = set(kws)
+    if not raw_bc.get("abilitiesLost"):
+        eff_kws |= {str(pk) for pk in (cdef.get("keywords") or [])}
+    eff_kws -= set(kw_removed)
+    has_storm = "疾驰" in eff_kws
+    has_rush = "突进" in eff_kws
+    if cant_attack or attacked:
+        can_attack_flag = False
+        leader_attack_flag = False
+    elif summoned_this_turn:
+        can_attack_flag = bool(has_storm or has_rush or evolved or super_evolved)
+        leader_attack_flag = bool(has_storm)
+    else:
+        can_attack_flag = True
+        leader_attack_flag = True
+
     unit_dict: dict[str, Any] = {
         "kind": "unit",
         "card": cid,
         "atk": atk,
         "hp": hp,
         "max_hp": max_hp,
-        "summoned_this_turn": bool(raw_bc.get("playedThisTurn", False)),
+        "summoned_this_turn": summoned_this_turn,
         "attacked": attacked,
+        "attacks_remaining": attacks_remaining,
+        "can_attack": can_attack_flag,
+        "leader_attack": leader_attack_flag,
         "evolved": evolved,
         "super_evolved": super_evolved,
         "kw": kws,
         "kw_removed": kw_removed,
-        "granted_ignores_ward": ignores_ward,
+        "ignores_ward": ignores_ward,
     }
-    if cant_attack:
-        unit_dict["can_attack"] = False
     if "屏障" in kws:
         unit_dict["barrier"] = 1
     return unit_dict
@@ -624,7 +651,21 @@ def _map_crests(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     emblems: list[dict[str, Any]] = []
     faiths: list[dict[str, Any]] = []
+    seen_emblems: set[str] = set()
+    seen_faiths: set[int] = set()
     lookup = card_name_lookup or {}
+
+    def _add_emblem(eid: str, cd: int | None) -> None:
+        if eid in seen_emblems or (len(emblems) + len(faiths)) >= 5:
+            return
+        seen_emblems.add(eid)
+        emblems.append({"id": eid, "countdown": cd})
+
+    def _add_faith(scid: int, val: int) -> None:
+        if scid in seen_faiths or (len(emblems) + len(faiths)) >= 5:
+            return
+        seen_faiths.add(scid)
+        faiths.append({"id": int(scid), "value": val})
 
     for cr in raw_crests or []:
         if not isinstance(cr, dict):
@@ -636,18 +677,40 @@ def _map_crests(
         countdown = _as_int(cd_raw, 0) if cd_raw is not None else None
         faith_val = _as_int(cr.get("faith"), 0)
 
-        # 1. 直接匹配 emblem_id（兼容 crest:xxx 前缀）
-        cand_id = raw_name.split(":", 1)[-1].strip()
+        # 1. 直接匹配 emblem_id / faith_id（兼容半角 : 与全角 ： 前缀）
+        cand_id = re.split(r"[:：]", raw_name, maxsplit=1)[-1].strip()
         if raw_name in meta.emblem_ids:
-            emblems.append({"id": raw_name, "countdown": countdown})
+            _add_emblem(raw_name, countdown)
             continue
         if cand_id in meta.emblem_ids:
-            emblems.append({"id": cand_id, "countdown": countdown})
+            _add_emblem(cand_id, countdown)
+            continue
+        if f"winterfest_{cand_id}" in meta.emblem_ids:
+            _add_emblem(f"winterfest_{cand_id}", countdown)
+            continue
+        if raw_name in meta.faith_by_id:
+            _add_faith(meta.faith_by_id[raw_name], faith_val)
+            continue
+        if cand_id in meta.faith_by_id:
+            _add_faith(meta.faith_by_id[cand_id], faith_val)
             continue
 
         # 2. 通过日文/中文源卡名或显式 sourceCardId 反查 source_card_id
         stripped_name = raw_name
-        for pfx in ("クレスト：", "クレスト:", "紋章：", "纹章：", "紋章:", "纹章:", "Crest：", "Crest:"):
+        for pfx in (
+            "クレスト：",
+            "クレスト:",
+            "紋章：",
+            "纹章：",
+            "紋章:",
+            "纹章:",
+            "Crest：",
+            "Crest:",
+            "信仰：",
+            "信仰:",
+            "Faith：",
+            "Faith:",
+        ):
             if stripped_name.startswith(pfx):
                 stripped_name = stripped_name[len(pfx) :].strip()
                 break
@@ -664,16 +727,17 @@ def _map_crests(
                 src_cid = _as_int(raw_scid, 0) or None
         if src_cid is not None:
             if src_cid in meta.faith_source_cards:
-                faiths.append({"id": int(src_cid), "value": faith_val})
+                _add_faith(int(src_cid), faith_val)
                 continue
             emb_id = meta.emblem_by_source_card.get(int(src_cid))
             if emb_id:
-                emblems.append({"id": emb_id, "countdown": countdown})
+                _add_emblem(emb_id, countdown)
                 continue
 
-        # 3. 未匹配纹章上报至 unknown_sink（不遗漏未知纹章遥测）
+        # 3. 未匹配纹章上报至 unknown_sink（确定性 blake2b 哈希，跨进程零漂移）
         if unknown_sink is not None:
-            unk_cid = int(src_cid) if src_cid and src_cid > 0 else (900_000_000 + (abs(hash(raw_name)) % 99_999_999))
+            det_hash = int.from_bytes(hashlib.blake2b(raw_name.encode("utf-8"), digest_size=4).digest(), "little")
+            unk_cid = int(src_cid) if src_cid and src_cid > 0 else (900_000_000 + (det_hash % 99_999_999))
             _record_unknown_card(
                 unknown_sink,
                 unk_cid,
@@ -821,20 +885,30 @@ def spectate_frame_to_live_spec(
             if isinstance(bc, dict)
         ]
 
-        destroyed_followers = [
+        destroyed_raw = [
             _normalize_card_id(cid, cls_id, meta, strict=strict_cards, unknown_sink=unknown_sink, zone="spectate_destroyed")
             for cid in (p.get("destroyedFollowerCardIds") or [])
+        ]
+        destroyed_followers = [
+            cid for cid in destroyed_raw if (meta.cards_by_id.get(cid) or {}).get("card_type") == "随从"
+        ]
+        destroyed_amulets = [
+            cid for cid in destroyed_raw if (meta.cards_by_id.get(cid) or {}).get("card_type") == "护符"
         ]
         played_spells = list(history.played_spells[side_seat]) if history is not None else []
         played_all = list(history.played_cards[side_seat]) if history is not None else []
 
-        graveyard_ids = list(destroyed_followers) + [
+        graveyard_ids = list(destroyed_raw) + [
             cid for cid in played_spells if cid in meta.cards_by_id
         ]
         shadows = max(len(graveyard_ids), _as_int(p.get("graveyardCount"), 0))
 
-        # 构造满足 rally (cooperation) 计数的 entered 列表
-        board_follower_ids = [b["card"] for b in board_entries if b["kind"] == "unit"]
+        # 构造满足 rally (cooperation) 计数的 entered 列表（swb-core 2.2.0 严格校验 entered 仅含随从）
+        board_follower_ids = [
+            b["card"]
+            for b in board_entries
+            if b["kind"] == "unit" and (meta.cards_by_id.get(b["card"]) or {}).get("card_type") == "随从"
+        ]
         entered_ids = list(destroyed_followers) + board_follower_ids
         rally_val = max(0, _as_int(p.get("rally"), len(entered_ids)))
         if len(entered_ids) < rally_val:
@@ -911,6 +985,7 @@ def spectate_frame_to_live_spec(
             "entered": entered_ids,
             "followers_evolved_this_match": evo_match,
             "destroyed_followers": destroyed_followers,
+            "destroyed_amulets": destroyed_amulets,
             "emblems": emblems,
             "faiths": faiths,
             "board": board_entries,
@@ -1272,7 +1347,13 @@ def game_state_to_live_spec(
     )
 
     def _build_entered(destroyed: list[int], board: list[dict[str, Any]], rally: int, fallback_pool: list[int]) -> list[int]:
-        ent = list(destroyed) + [b["card"] for b in board if b["kind"] == "unit"]
+        ent = [
+            cid for cid in destroyed if (meta.cards_by_id.get(cid) or {}).get("card_type") == "随从"
+        ] + [
+            b["card"]
+            for b in board
+            if b["kind"] == "unit" and (meta.cards_by_id.get(b["card"]) or {}).get("card_type") == "随从"
+        ]
         if len(ent) < rally:
             ff = next(
                 (cid for cid in fallback_pool if (meta.cards_by_id.get(cid) or {}).get("card_type") == "随从"),
@@ -1873,13 +1954,23 @@ def _recover_pending_subchoice(
                     return a
         return None
 
-    # 2. 融合单素材选择：`<base>に<mat>を融合`
+    # 2. 融合单素材选择：`<base>に<mat>を融合`（枚举全部 `に` 分割点以防基底卡名含 `に`）
     if ckind == "fusion" and "を融合" in raw_desc and "に" in raw_desc:
         core_desc, _ = _strip_trailing_parens(raw_desc)
         body = core_desc[: -len("を融合")]
-        mat_raw = body.split("に", 1)[1]
-        mat_name, _ = _split_name_and_stats(mat_raw)
-        want_cid = lookup.get(mat_name)
+        want_cid: int | None = None
+        mat_name = ""
+        for m_ni in re.finditer("に", body):
+            mat_cand, _ = _split_name_and_stats(body[m_ni.end() :])
+            cid_cand = lookup.get(mat_cand)
+            if cid_cand is not None:
+                want_cid = cid_cand
+                mat_name = mat_cand
+                break
+        if want_cid is None:
+            mat_raw = body.split("に", 1)[1]
+            mat_name, _ = _split_name_and_stats(mat_raw)
+            want_cid = lookup.get(mat_name)
         matched_acts: list[int] = []
         for a in legal_list:
             da = _describe_action_dict(game, a)
@@ -2190,6 +2281,27 @@ def _format_submit_from_legal(
     return req
 
 
+def _quick_summary_score(probe: swb_core.Game, dp0: int = 0) -> float:
+    """基于 swb_core.summary 的 1-ply 轻量局面启发式打分（供子选择与融合素材择优共用）。"""
+    if probe.terminated:
+        if probe.winner == dp0:
+            return 1e6
+        if probe.winner is not None:
+            return -1e6
+    summ = swb_core.summary(probe)
+    players = summ.get("players") or []
+    if len(players) != 2:
+        return 0.0
+    me_s = players[dp0]
+    op_s = players[1 - dp0]
+    return float(
+        (int(me_s.get("hp", 0)) - int(op_s.get("hp", 0))) * 1.5
+        + sum(int(u.get("atk", 0)) + int(u.get("hp", 0)) for u in me_s.get("board", []) if u.get("kind") == "unit")
+        - sum(int(u.get("atk", 0)) + int(u.get("hp", 0)) for u in op_s.get("board", []) if u.get("kind") == "unit")
+        + len(me_s.get("hand", [])) * 0.6
+    )
+
+
 def _extract_subchoice_indices(
     game: swb_core.Game,
     root_action_id: int,
@@ -2231,12 +2343,29 @@ def _extract_subchoice_indices(
         if ckind == "confirm":
             break
         oi = d.get("option_index")
+        tgt = (d.get("option") or {}).get("target") or {}
+        tgt_slot = _as_strict_int(tgt.get("slot")) if isinstance(tgt, dict) else None
         if ckind == "fusion":
-            tgt = (d.get("option") or {}).get("target") or {}
-            if isinstance(tgt, dict) and tgt.get("zone") == "hand" and tgt.get("slot") is not None:
-                fusion_target_slot = _as_int(tgt.get("slot"))
+            if isinstance(tgt, dict) and tgt.get("zone") == "hand" and tgt_slot is not None:
+                fusion_target_slot = tgt_slot
+            # 当服务端对融合动作同步要求 choices（如多素材/指定手牌融合）时，将素材槽位或选项索引映射至对应层级
+            if norm.levels and len(chosen_indices) < norm.depth:
+                lvl_allowed = norm.levels[len(chosen_indices)]
+                if tgt_slot is not None and tgt_slot in lvl_allowed:
+                    chosen_indices.append(int(tgt_slot))
+                elif isinstance(oi, int) and not isinstance(oi, bool) and oi in lvl_allowed:
+                    chosen_indices.append(int(oi))
         elif isinstance(oi, int) and not isinstance(oi, bool):
-            chosen_indices.append(int(oi))
+            if norm.levels and len(chosen_indices) < norm.depth:
+                lvl_allowed = norm.levels[len(chosen_indices)]
+                if oi in lvl_allowed:
+                    chosen_indices.append(int(oi))
+                elif tgt_slot is not None and tgt_slot in lvl_allowed:
+                    chosen_indices.append(int(tgt_slot))
+                else:
+                    chosen_indices.append(int(oi))
+            else:
+                chosen_indices.append(int(oi))
         try:
             sim.step(int(sub_aid))
         except (RuntimeError, ValueError) as exc:
@@ -2253,19 +2382,36 @@ def _extract_subchoice_indices(
         if not all((CHOICE_OFFSET <= a < GRAVEYARD_PREV_PAGE) or (GRAVEYARD_SLOT_OFFSET <= a < MODE_PLAY_OFFSET) for a in sub_legal):
             break
         lvl_allowed = norm.levels[len(chosen_indices)]
-        picked_aid: int | None = None
-        picked_oi: int | None = None
+        candidates: list[tuple[int, int]] = []
         for a in sub_legal:
             d = _describe_action_dict(sim, a)
-            if d.get("choice_kind") == "confirm":
+            if d.get("choice_kind") in ("confirm", "cancel"):
                 continue
             oi = d.get("option_index")
-            if isinstance(oi, int) and not isinstance(oi, bool) and oi in lvl_allowed:
-                picked_aid = a
-                picked_oi = oi
-                break
-        if picked_aid is None or picked_oi is None:
+            tgt = (d.get("option") or {}).get("target") or {}
+            tgt_slot = _as_strict_int(tgt.get("slot")) if isinstance(tgt, dict) else None
+            if d.get("choice_kind") == "fusion" and tgt_slot is not None and tgt_slot in lvl_allowed:
+                candidates.append((a, int(tgt_slot)))
+            elif isinstance(oi, int) and not isinstance(oi, bool) and oi in lvl_allowed:
+                candidates.append((a, int(oi)))
+            elif tgt_slot is not None and tgt_slot in lvl_allowed:
+                candidates.append((a, int(tgt_slot)))
+        if not candidates:
             break
+        picked_aid, picked_oi = candidates[0]
+        if len(candidates) > 1:
+            # 1-ply 轻量评估避免盲选 allowed[0]（例如人灭三恶 / 毁灭怪腕 / 最凶恶的收容融合或模式选择）
+            best_score = float("-inf")
+            for cand_aid, cand_oi in candidates:
+                try:
+                    probe = sim.clone_game()
+                    probe.step(int(cand_aid))
+                    score = _quick_summary_score(probe, dp0)
+                    if score > best_score:
+                        best_score = score
+                        picked_aid, picked_oi = cand_aid, cand_oi
+                except Exception:
+                    continue
         chosen_indices.append(picked_oi)
         try:
             sim.step(int(picked_aid))
@@ -2633,15 +2779,48 @@ def map_swb_action_to_arena_submit(
                 and _as_int(la.get("index"), -1) == hi
             ]
             if fuse_las:
+                ordered_fuse: list[dict[str, Any]] = []
                 if fuse_slot is not None:
-                    for la in fuse_las:
-                        if _as_int(la.get("target"), -1) == fuse_slot:
-                            req = _safe_format(la)
-                            if req is not None:
-                                return req
-                req = _safe_format(fuse_las[0])
-                if req is not None:
-                    return req
+                    ordered_fuse = [la for la in fuse_las if _as_int(la.get("target"), -1) == fuse_slot]
+                    ordered_fuse.extend(la for la in fuse_las if la not in ordered_fuse)
+                elif len(fuse_las) > 1:
+                    # 跨世界未达共识时，用克隆 1-ply 启发式评分择优素材槽而非盲选 fuse_las[0]
+                    scored_fuse: list[tuple[float, int, dict[str, Any]]] = []
+                    for f_idx, la in enumerate(fuse_las):
+                        t_slot = _as_int(la.get("target"), -1)
+                        sc = 0.0
+                        try:
+                            sim = game.clone_game()
+                            sim.step(aid)
+                            if not sim.terminated and sim.decision_player == 0:
+                                for sub_a in sim.legal_actions():
+                                    da = _describe_action_dict(sim, sub_a)
+                                    opt_tgt = (da.get("option") or {}).get("target") or {}
+                                    if isinstance(opt_tgt, dict) and _as_int(opt_tgt.get("slot"), -1) == t_slot:
+                                        sim.step(sub_a)
+                                        sc = _quick_summary_score(sim, 0)
+                                        break
+                        except Exception:
+                            sc = 0.0
+                        scored_fuse.append((sc, -f_idx, la))
+                    scored_fuse.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                    ordered_fuse = [item[2] for item in scored_fuse]
+                else:
+                    ordered_fuse = list(fuse_las)
+
+                for la in ordered_fuse:
+                    try:
+                        sub_notes = []
+                        sub_choices, _ = _extract_subchoice_indices(
+                            game, aid, follow_up_actions, la.get("choices"), notes_out=sub_notes
+                        )
+                        req = _safe_format(la, override_choices=sub_choices)
+                        if req is not None:
+                            for note in sub_notes:
+                                _note_fallback(note)
+                            return req
+                    except ValueError as exc:
+                        _note_fallback(f"fuse_choices_unmappable:{exc}")
 
         # 精确按推断 moveKind 匹配特殊模式（不混入普通 Play）
         sp_only_las = [
@@ -2794,23 +2973,34 @@ class ArenaStateBridge:
             bundle_path=self.bundle_path,
             unknown_sink=self.unknown_cards_seen,
         )
-        if self._unknown_log_path is not None:
-            new_ids = [cid for cid in self.unknown_cards_seen if cid not in self._logged_unknown_ids]
-            if new_ids:
+        if self.unknown_cards_seen:
+            new_unknown_ids = [cid for cid in self.unknown_cards_seen if cid not in self._logged_unknown_ids]
+            if new_unknown_ids:
                 try:
-                    self._unknown_log_path.parent.mkdir(parents=True, exist_ok=True)
-                    with self._unknown_log_path.open("a", encoding="utf-8") as fh:
-                        for cid in new_ids:
-                            fh.write(json.dumps(self.unknown_cards_seen[cid], ensure_ascii=False) + "\n")
-                            self._logged_unknown_ids.add(cid)
-                except OSError as exc:
-                    # 写入失败后标记本次未知卡 ID，避免后续每一步重复重试并刷屏 warning
-                    self._logged_unknown_ids.update(new_ids)
-                    _LOGGER.warning(
-                        "写入未知卡遥测日志失败 (%s)，已忽略并节流同类告警以不影响实盘出牌: %s",
-                        self._unknown_log_path,
-                        exc,
+                    from svwb_ai.arena.unknown_reporter import flush_unknown_sink
+
+                    flush_unknown_sink(
+                        {cid: self.unknown_cards_seen[cid] for cid in new_unknown_ids},
+                        report_dir=self._unknown_log_path.parent if self._unknown_log_path is not None else None,
                     )
+                except Exception:
+                    pass
+                if self._unknown_log_path is not None:
+                    try:
+                        self._unknown_log_path.parent.mkdir(parents=True, exist_ok=True)
+                        with self._unknown_log_path.open("a", encoding="utf-8") as fh:
+                            for cid in new_unknown_ids:
+                                fh.write(json.dumps(self.unknown_cards_seen[cid], ensure_ascii=False) + "\n")
+                                self._logged_unknown_ids.add(cid)
+                    except OSError as exc:
+                        self._logged_unknown_ids.update(new_unknown_ids)
+                        _LOGGER.warning(
+                            "写入未知卡遥测日志失败 (%s)，已忽略并节流同类告警以不影响实盘出牌: %s",
+                            self._unknown_log_path,
+                            exc,
+                        )
+                else:
+                    self._logged_unknown_ids.update(new_unknown_ids)
         game = swb_core.live_build(json.dumps(spec, ensure_ascii=False))
         return game, spec
 

@@ -189,7 +189,7 @@ def test_live_katakana_crests_recognized_without_external_lookup(_loaded_bundle:
     )
     me_emblem_ids = [e["id"] for e in spec["me"]["emblems"]]
     opp_emblem_ids = [e["id"] for e in spec["opp"]["emblems"]]
-    assert "11174112" in me_emblem_ids, f"奥契丝永久纹章应被精准识别，实际: {me_emblem_ids}"
+    assert "winterfest_11174112" in me_emblem_ids, f"奥契丝永久纹章应被精准识别，实际: {me_emblem_ids}"
     assert "dimensional_wanderer" in me_emblem_ids, f"次元异客纹章应被精准识别，实际: {me_emblem_ids}"
     assert "fruitless_testimony" in opp_emblem_ids, f"不毛之证言纹章应被精准识别，实际: {opp_emblem_ids}"
     assert bridge.unknown_cards_seen == {}, f"已知日文纹章不应误报为未知卡: {bridge.unknown_cards_seen}"

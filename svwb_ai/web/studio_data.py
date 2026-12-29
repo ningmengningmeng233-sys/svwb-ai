@@ -34,7 +34,7 @@ from svwb_ai.web.studio_types import (
 
 _T = TypeVar("_T")
 
-VOCAB_CAPACITY = 1024
+VOCAB_CAPACITY = 2048
 _GAME_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
 _STEP_LINE_RE = re.compile(
@@ -1231,7 +1231,7 @@ class StudioDataStore:
                 "metric": f"{engine_cards} / {VOCAB_CAPACITY}",
                 "status": "done" if engine_cards > 0 else "blocked",
                 "status_label": "已就绪" if engine_cards > 0 else "缺失",
-                "detail": f"Set-10011 已收录 {set11_count} 张，剩余可用槽位 {VOCAB_CAPACITY - engine_cards} 个，距离 1024 词表上限安全。",
+                "detail": f"Set-10011 已收录 {set11_count} 张，剩余可用槽位 {VOCAB_CAPACITY - engine_cards} 个，距离 {VOCAB_CAPACITY} 词表上限安全。",
             },
             {
                 "id": "model_gate",

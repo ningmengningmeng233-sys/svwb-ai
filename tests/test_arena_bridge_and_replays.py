@@ -176,8 +176,11 @@ def test_spectate_frame_and_game_state_bridge_and_hidden_hand():
     assert len(spec_rev["me"]["deck"]) == 33
     g_rev = swb_core.live_build(json.dumps(spec_rev))
     g_hid = swb_core.live_build(json.dumps(spec_hid))
-    # obs_v3 绝不泄漏对手明牌手牌，而 oracle 精确编码对手真实手牌
-    assert bytes(g_rev.observation_v3()) == bytes(g_hid.observation_v3())
+    # obs_v3[0:995] 与对手暗牌完全无关；g_hid 在 2.2.0 公开对手手牌段 [995:1013] 全零，oracle 精确编码对手真实手牌
+    obs_rev = bytes(g_rev.observation_v3())
+    obs_hid = bytes(g_hid.observation_v3())
+    assert obs_rev[:995] == obs_hid[:995]
+    assert obs_hid[995:1013] == b"\x00" * 18
     assert bytes(g_rev.observation_oracle()) != bytes(g_hid.observation_oracle())
     assert len(g_rev.observation_v3()) == 1024
     assert len(g_rev.observation_oracle()) == 256
@@ -987,8 +990,8 @@ def test_winter_orchis_emblem_11174112_and_hand_granted_keywords_bridge():
         first_class=7,
         second_class=3,
     )
-    assert spec["me"]["emblems"] == [{"id": "11174112", "countdown": None}]
-    assert spec["opp"]["emblems"] == [{"id": "11174112", "countdown": None}]
+    assert spec["me"]["emblems"] == [{"id": "winterfest_11174112", "countdown": None}]
+    assert spec["opp"]["emblems"] == [{"id": "winterfest_11174112", "countdown": None}]
     assert spec["me"]["hand_info"][0]["kw"] == ["必杀"]
     assert spec["me"]["hand_info"][1]["kw"] == ["必杀"]
 
@@ -1048,7 +1051,7 @@ def test_winter_orchis_emblem_11174112_and_hand_granted_keywords_bridge():
         "legalActions": [],
     }
     live_spec = game_state_to_live_spec(state_resp, own_deck_cards=portal_cards, own_class=7, opp_class=3)
-    assert live_spec["me"]["emblems"] == [{"id": "11174112", "countdown": None}]
+    assert live_spec["me"]["emblems"] == [{"id": "winterfest_11174112", "countdown": None}]
     assert live_spec["me"]["hand_info"][0]["kw"] == ["必杀"]
     g_live = swb_core.live_build(json.dumps(live_spec))
     v_live = json.loads(swb_core.live_view(g_live, 0))

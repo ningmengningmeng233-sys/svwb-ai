@@ -30,10 +30,12 @@ from svwb_ai.decks import DeckRegistry, DeckSpec
 from svwb_ai.rl import ensure_bundle_loaded
 from svwb_ai.rl.model import (
     ACTION_DIM,
+    DEFAULT_VOCAB_SIZE,
     EntityActionNet,
     OBS_V3_BYTES,
     ORACLE_OBS_BYTES,
     safe_torch_load,
+    verify_onnx_parity,
 )
 from svwb_ai.utils.atomic_io import atomic_torch_save, atomic_write_json, file_sha256
 
@@ -124,6 +126,7 @@ class PPOConfig:
     resume: bool = False
     checkpoint_every_updates: int = 5
     checkpoint_every_sec: float = 300.0
+    card_id_dropout: float = 0.0
 
 
 class HardPFSPPool:
@@ -677,12 +680,20 @@ def run_stage_b_ppo_league(
     t_ppo_start = time.perf_counter()
 
     learner = EntityActionNet.from_checkpoint(init_ckpt, device=dev)
+    if learner.vocab_size < DEFAULT_VOCAB_SIZE:
+        learner.expand_vocab(DEFAULT_VOCAB_SIZE).to(dev)
+    # Stage B On-Policy PPO 强制对齐 cfg.card_id_dropout（默认 0.0），杜绝 rollout(eval) 与 update(train) 掩码不一致导致伪 clipping
+    learner.card_id_dropout = float(cfg.card_id_dropout)
     anchor_net = EntityActionNet.from_checkpoint(init_ckpt, device=dev)
+    if anchor_net.vocab_size < DEFAULT_VOCAB_SIZE:
+        anchor_net.expand_vocab(DEFAULT_VOCAB_SIZE).to(dev)
     anchor_net.eval()
     for p in anchor_net.parameters():
         p.requires_grad_(False)
 
     sparring_net = EntityActionNet.from_checkpoint(sparring_ckpt, device=dev)
+    if sparring_net.vocab_size < DEFAULT_VOCAB_SIZE:
+        sparring_net.expand_vocab(DEFAULT_VOCAB_SIZE).to(dev)
     sparring_net.eval()
     for p in sparring_net.parameters():
         p.requires_grad_(False)
@@ -1263,5 +1274,9 @@ def run_stage_b_ppo_league(
         },
     )
     if cfg.save_onnx:
-        learner.export_onnx(best_ckpt_path.with_suffix(".onnx"))
+        onnx_out = best_ckpt_path.with_suffix(".onnx")
+        learner.export_onnx(onnx_out)
+        parity = verify_onnx_parity(learner, onnx_out, max_abs_tol=1e-4)
+        if not parity.get("passed", False):
+            raise RuntimeError(f"Stage B ONNX 导出对拍校验失败: {parity}")
     return best_ckpt_path

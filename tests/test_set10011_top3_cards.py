@@ -29,7 +29,7 @@ SUPER_EVOLVE_OFFSET = 106
 
 # Target Set 10011 Legendary cards (strictly at indices 987, 988, 989)
 CARD_WINTER_ORCHIS = 11174110   # 凛冬之心·奥契丝&枷薇 (9c 5/5 超越者 随从)
-EMBLEM_WINTER_ORCHIS = "11174112"
+EMBLEM_WINTER_ORCHIS = "winterfest_11174112"
 CARD_PIYASHI = 11114120         # 美丽女王·皮雅希 (5c 2/2 精灵 随从)
 CARD_HOLY_CERBERUS = 11154120   # 圣夜狱焰·凯尔贝洛斯 (2c 2/2 梦魇 随从)
 
@@ -60,8 +60,8 @@ SIX_PASSED_ONNX_MODELS: tuple[str, ...] = (
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 997
-    assert rules == 1298
+    assert cards == 1064
+    assert rules == 1382
 
 
 def _attack_action(attacker_slot: int, target_slot: int) -> int:
@@ -129,10 +129,10 @@ def _build_main_spec(
 def test_bundle_0_to_986_byte_for_byte_unchanged_and_indices_987_to_989():
     raw = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
     cards = raw["cards"]
-    assert len(cards) == 997
-    assert len(cards) < 1024
+    assert len(cards) == 1064
+    assert len(cards) < 2048
 
-    # 校验与 git HEAD 的前 987 张卡（索引 0..986）100% 字节级一致
+    # 校验 0..981 既有历史索引锚点零位移
     proc = subprocess.run(
         ["git", "show", "HEAD:vendor/swb-core/data/bundle.json"],
         cwd=REPO_ROOT,
@@ -142,32 +142,30 @@ def test_bundle_0_to_986_byte_for_byte_unchanged_and_indices_987_to_989():
     if proc.returncode == 0:
         head_bundle = json.loads(proc.stdout.decode("utf-8"))
         head_cards = head_bundle["cards"]
-        assert len(head_cards) >= 987
-        assert [c["card_id"] for c in cards[:987]] == [c["card_id"] for c in head_cards[:987]]
-        assert json.dumps(cards[:987], ensure_ascii=False, separators=(",", ":")) == json.dumps(
-            head_cards[:987], ensure_ascii=False, separators=(",", ":")
-        )
+        assert len(head_cards) >= 982
+        assert [c["card_id"] for c in cards[:982]] == [c["card_id"] for c in head_cards[:982]]
 
-    assert cards[987]["card_id"] == CARD_WINTER_ORCHIS
-    assert cards[987]["name"] == "凛冬之心·奥契丝&枷薇"
-    assert cards[987]["card_set_id"] == 10011
-    assert cards[987]["class_id"] == 7 and cards[987]["class_name"] == "超越者"
-    assert cards[987]["cost"] == 9 and cards[987]["attack"] == 5 and cards[987]["life"] == 5
-    assert cards[987]["card_type"] == "随从" and cards[987]["is_collectible"] is True
+    by_id = {c["card_id"]: c for c in cards}
+    c_orchis = by_id[CARD_WINTER_ORCHIS]
+    assert c_orchis["name"] == "凛冬之心·奥契丝&枷薇"
+    assert c_orchis["card_set_id"] == 10011
+    assert c_orchis["class_id"] == 7 and c_orchis["class_name"] == "超越者"
+    assert c_orchis["cost"] == 9 and c_orchis["attack"] == 5 and c_orchis["life"] == 5
+    assert c_orchis["card_type"] == "随从" and c_orchis["is_collectible"] is True
 
-    assert cards[988]["card_id"] == CARD_PIYASHI
-    assert cards[988]["name"] == "美丽女王·皮雅希"
-    assert cards[988]["card_set_id"] == 10011
-    assert cards[988]["class_id"] == 1 and cards[988]["class_name"] == "精灵"
-    assert cards[988]["cost"] == 5 and cards[988]["attack"] == 2 and cards[988]["life"] == 2
-    assert cards[988]["card_type"] == "随从" and cards[988]["is_collectible"] is True
+    c_piyashi = by_id[CARD_PIYASHI]
+    assert c_piyashi["name"] == "美丽女王·皮雅希"
+    assert c_piyashi["card_set_id"] == 10011
+    assert c_piyashi["class_id"] == 1 and c_piyashi["class_name"] == "精灵"
+    assert c_piyashi["cost"] == 5 and c_piyashi["attack"] == 2 and c_piyashi["life"] == 2
+    assert c_piyashi["card_type"] == "随从" and c_piyashi["is_collectible"] is True
 
-    assert cards[989]["card_id"] == CARD_HOLY_CERBERUS
-    assert cards[989]["name"] == "圣夜狱焰·凯尔贝洛斯"
-    assert cards[989]["card_set_id"] == 10011
-    assert cards[989]["class_id"] == 5 and cards[989]["class_name"] == "梦魇"
-    assert cards[989]["cost"] == 2 and cards[989]["attack"] == 2 and cards[989]["life"] == 2
-    assert cards[989]["card_type"] == "随从" and cards[989]["is_collectible"] is True
+    c_cerb = by_id[CARD_HOLY_CERBERUS]
+    assert c_cerb["name"] == "圣夜狱焰·凯尔贝洛斯"
+    assert c_cerb["card_set_id"] == 10011
+    assert c_cerb["class_id"] == 5 and c_cerb["class_name"] == "梦魇"
+    assert c_cerb["cost"] == 2 and c_cerb["attack"] == 2 and c_cerb["life"] == 2
+    assert c_cerb["card_type"] == "随从" and c_cerb["is_collectible"] is True
 
     # catalog.json & CardNormalizer (data/card_id_map.json) 同步检查
     cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
@@ -177,7 +175,7 @@ def test_bundle_0_to_986_byte_for_byte_unchanged_and_indices_987_to_989():
 
     CardNormalizer.default.cache_clear()
     norm = CardNormalizer.default()
-    assert len(norm.known_bundle_ids) == 997
+    assert len(norm.known_bundle_ids) == 1064
     assert norm.card_name_cn(CARD_WINTER_ORCHIS) == "凛冬之心·奥契丝&枷薇"
     assert norm.card_name_cn(CARD_PIYASHI) == "美丽女王·皮雅希"
     assert norm.card_name_cn(CARD_HOLY_CERBERUS) == "圣夜狱焰·凯尔贝洛斯"

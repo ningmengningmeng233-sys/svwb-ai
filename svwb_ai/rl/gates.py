@@ -192,6 +192,142 @@ def compute_paired_crn_stats(
     }
 
 
+def compute_stratified_cluster_bootstrap(
+    pair_records: Sequence[Mapping[str, Any] | float | int],
+    *,
+    n_resamples: int = 5000,
+    min_winrate_gain: float = 0.0,
+    min_seeds: int = 10,
+    confidence: float = 0.95,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """分层 Cluster Bootstrap 95% 置信区间（默认 5,000 次重抽样，按对阵分层保持各职业权重均衡）。"""
+    strata: dict[str, list[float]] = {}
+    all_diffs: list[float] = []
+    games_per_arm = 0
+    for rec in pair_records:
+        if isinstance(rec, Mapping):
+            if "diff" in rec and rec["diff"] is not None:
+                diff = float(rec["diff"])
+            elif "cand_first" in rec and "cand_second" in rec and "base_first" in rec and "base_second" in rec:
+                diff = 0.5 * (float(rec["cand_first"]) + float(rec["cand_second"])) - 0.5 * (
+                    float(rec["base_first"]) + float(rec["base_second"])
+                )
+            else:
+                diff = float(rec.get("cand_score", 0.0)) - float(rec.get("base_score", 0.0))
+            stratum = str(rec.get("opponent_id") or rec.get("matchup") or rec.get("stratum") or "all")
+            games_per_arm += int(rec.get("games_per_arm", 2))
+        else:
+            diff = float(rec)
+            stratum = "all"
+            games_per_arm += 2
+        strata.setdefault(stratum, []).append(diff)
+        all_diffs.append(diff)
+
+    num_seeds = len(all_diffs)
+    req_seeds = max(1, int(min_seeds))
+    min_gain = float(min_winrate_gain)
+    if num_seeds == 0:
+        return {
+            "num_seeds": 0,
+            "num_strata": 0,
+            "games_per_arm": 0,
+            "mean_diff": 0.0,
+            "ci95_low": 0.0,
+            "ci95_high": 0.0,
+            "n_resamples": int(n_resamples),
+            "ci_method": "stratified_cluster_bootstrap",
+            "verdict": "insufficient_evidence",
+            "passed": False,
+        }
+
+    rng = np.random.default_rng(int(seed))
+    n_boot = max(200, int(n_resamples))
+    total_w = float(num_seeds)
+    boot_means = np.zeros(n_boot, dtype=np.float64)
+    for key in sorted(strata.keys()):
+        vals = np.asarray(strata[key], dtype=np.float64)
+        k = vals.size
+        idx = rng.integers(0, k, size=(n_boot, k))
+        boot_means += vals[idx].sum(axis=1)
+    boot_means /= total_w
+
+    alpha = max(1e-6, min(0.5, 1.0 - float(confidence)))
+    ci_low = float(np.quantile(boot_means, alpha * 0.5))
+    ci_high = float(np.quantile(boot_means, 1.0 - alpha * 0.5))
+    mean_diff = float(np.mean(np.asarray(all_diffs, dtype=np.float64)))
+
+    if num_seeds < req_seeds:
+        verdict = "insufficient_evidence"
+    elif ci_low > min_gain:
+        verdict = "pass"
+    elif ci_high <= min_gain:
+        verdict = "reject"
+    else:
+        verdict = "insufficient_evidence"
+
+    return {
+        "num_seeds": int(num_seeds),
+        "num_strata": len(strata),
+        "games_per_arm": int(games_per_arm),
+        "mean_diff": mean_diff,
+        "ci95_low": ci_low,
+        "ci95_high": ci_high,
+        "n_resamples": int(n_boot),
+        "confidence": float(confidence),
+        "min_winrate_gain": min_gain,
+        "min_seeds": req_seeds,
+        "ci_method": "stratified_cluster_bootstrap",
+        "verdict": verdict,
+        "passed": verdict == "pass",
+    }
+
+
+def evaluate_dual_baseline_verdict(
+    vs_teacher_records: Sequence[Mapping[str, Any] | float | int],
+    vs_incumbent_records: Sequence[Mapping[str, Any] | float | int] | None = None,
+    *,
+    min_teacher_gain: float = 0.0,
+    min_incumbent_gain: float = 0.0,
+    min_seeds: int = 10,
+    n_resamples: int = 5000,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """双基线分层 Cluster Bootstrap 门禁：同时检验「胜过纯搜索 Teacher」与「不劣于/胜过现役模型」。"""
+    teacher_boot = compute_stratified_cluster_bootstrap(
+        vs_teacher_records,
+        n_resamples=n_resamples,
+        min_winrate_gain=min_teacher_gain,
+        min_seeds=min_seeds,
+        seed=seed,
+    )
+    incumbent_boot: dict[str, Any] | None = None
+    if vs_incumbent_records is not None and len(vs_incumbent_records) > 0:
+        incumbent_boot = compute_stratified_cluster_bootstrap(
+            vs_incumbent_records,
+            n_resamples=n_resamples,
+            min_winrate_gain=min_incumbent_gain,
+            min_seeds=min_seeds,
+            seed=seed + 17,
+        )
+        passed = bool(teacher_boot["passed"] and incumbent_boot["passed"])
+        if passed:
+            verdict = "pass"
+        elif teacher_boot["verdict"] == "reject" or incumbent_boot["verdict"] == "reject":
+            verdict = "reject"
+        else:
+            verdict = "insufficient_evidence"
+    else:
+        passed = bool(teacher_boot["passed"])
+        verdict = str(teacher_boot["verdict"])
+    return {
+        "passed": passed,
+        "verdict": verdict,
+        "vs_teacher": teacher_boot,
+        "vs_incumbent": incumbent_boot,
+    }
+
+
 @dataclass
 class GateConfig:
     """五道质检门禁配置。"""
@@ -226,6 +362,9 @@ class GateConfig:
     crn_min_seeds: int = 10
     crn_confidence: float = 0.95
     min_tactical_items: int = 1
+    fixed_work_search: bool = True
+    bootstrap_resamples: int = 5000
+    min_incumbent_gain: float = -0.01
 
 
 def resolve_crn_eval_params(cfg: GateConfig) -> dict[str, Any]:
@@ -270,6 +409,7 @@ def resolve_crn_eval_params(cfg: GateConfig) -> dict[str, Any]:
         "crn_pairs": int(cfg.crn_pairs),
         "min_seeds": int(cfg.crn_min_seeds),
         "min_winrate_gain": float(cfg.min_winrate_gain),
+        "fixed_work_search": bool(cfg.fixed_work_search),
     }
 
 
@@ -570,9 +710,9 @@ def _evaluate_vs_teacher_crn(
     belief_mode: str = "oracle",
     registry: DeckRegistry | None = None,
     opponent_pool: str = "all",
+    fixed_work_search: bool = True,
 ) -> tuple[float, float, float, int, list[dict[str, Any]]]:
     """真·CRN 门禁：Candidate(Net+Teacher) vs 纯启发式 Teacher 同种子同卡组先后手实打，返回逐种子配对明细。"""
-    from concurrent.futures import ThreadPoolExecutor
     from svwb_ai import swb_core
 
     n_pairs = max(1, int(crn_pairs))
@@ -606,32 +746,46 @@ def _evaluate_vs_teacher_crn(
                 leaf_top=int(leaf_top),
                 reply_leaf_top=int(reply_leaf_top),
             )
+        if fixed_work_search and hasattr(t, "reuse_lines"):
+            try:
+                t.reuse_lines = False
+            except Exception:
+                pass
         if resolved_belief_kind != "oracle" and belief_payload:
             t.set_belief(resolved_belief_kind, belief_payload)
         return t
 
     def _play_arm(use_net: bool) -> list[float]:
-        def _play_one(idx_spec: tuple[int, tuple[list[int], int, list[int], int, int, int]]) -> float:
-            _idx, (d0, c0, d1, c1, g_seed, my_seat) = idx_spec
-            t_cand = _make_teacher(g_seed + 11, use_net=use_net)
-            t_base = _make_teacher(g_seed + 29, use_net=False)
-            g = swb_core.new_game(d0, c0, d1, c1, g_seed, 0)
-            for _ in range(320):
-                if g.terminated:
-                    break
-                act = t_cand.act(g) if g.decision_player == my_seat else t_base.act(g)
-                g.step(act)
-            if not g.terminated:
-                return 0.5
-            if g.winner == my_seat:
-                return 1.0
-            if g.winner in (0, 1):
-                return 0.0
-            return 0.5
-
+        t_cand = _make_teacher(int(seed) + 11, use_net=use_net)
+        t_base = _make_teacher(int(seed) + 29, use_net=False)
         workers = max(1, min(int(threads), len(games_spec)))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            return list(ex.map(_play_one, enumerate(games_spec)))
+        even_specs = [
+            (d0, c0, d1, c1, g_seed, 0)
+            for (d0, c0, d1, c1, g_seed, my_seat) in games_spec
+            if my_seat == 0
+        ]
+        odd_specs = [
+            (d0, c0, d1, c1, g_seed, 0)
+            for (d0, c0, d1, c1, g_seed, my_seat) in games_spec
+            if my_seat == 1
+        ]
+        res_even = swb_core.play_match(even_specs, t_cand, t_base, workers) if even_specs else []
+        res_odd = swb_core.play_match(odd_specs, t_base, t_cand, workers) if odd_specs else []
+        it_even = iter(res_even)
+        it_odd = iter(res_odd)
+        scores: list[float] = []
+        for _d0, _c0, _d1, _c1, g_seed, my_seat in games_spec:
+            r = next(it_even) if my_seat == 0 else next(it_odd)
+            if r.get("error"):
+                raise RuntimeError(f"CRN play_match 引擎/搜索异常 (seed={g_seed}, seat={my_seat}): {r['error']}")
+            winner = r.get("winner")
+            if r.get("truncated") or winner is None:
+                scores.append(0.5)
+            elif int(winner) == my_seat:
+                scores.append(1.0)
+            else:
+                scores.append(0.0)
+        return scores
 
     cand_scores = _play_arm(use_net=True)
     base_scores = _play_arm(use_net=False)
@@ -685,6 +839,7 @@ def _evaluate_crn_gate(
     belief_mode: str = "oracle",
     registry: DeckRegistry | None = None,
     opponent_pool: str = "all",
+    fixed_work_search: bool = True,
 ) -> tuple[float, float, float, int, str, list[dict[str, Any]]]:
     """Gate 4：固定 (meta_deck_i, seed_i) × 先后手 CRN 配对擂台。"""
     if baseline is None and vs_teacher:
@@ -706,6 +861,7 @@ def _evaluate_crn_gate(
             belief_mode=belief_mode,
             registry=registry,
             opponent_pool=opponent_pool,
+            fixed_work_search=fixed_work_search,
         )
         return c_wr, b_wr, delta, total, "heuristic_teacher", paired
 
@@ -839,9 +995,12 @@ def evaluate_five_gates(
         )
 
         # Gate 4: 同种子先后手配对 CRN 擂台 + 统计置信区间判定
+        # 当 crn_vs_teacher=True 时，主臂恒以 Candidate(Net+Teacher) vs Heuristic Teacher 作为主胜率口径；
+        # 若同时提供了现役 baseline_ckpt，则在相同种子上评估现役模型的 CRN 表现并计算同分布配对双基线裁决。
+        primary_base = None if cfg.crn_vs_teacher else base_eng
         cand_wr, base_wr, wr_delta, crn_games, eval_opp, paired_results = _evaluate_crn_gate(
             cand_eng,
-            base_eng,
+            primary_base,
             target_spec,
             metas,
             cfg.crn_pairs,
@@ -859,6 +1018,7 @@ def evaluate_five_gates(
             belief_mode=resolved_crn["belief_mode"],
             registry=registry,
             opponent_pool=cfg.opponent_pool,
+            fixed_work_search=cfg.fixed_work_search,
         )
         crn_stats = compute_paired_crn_stats(
             paired_results,
@@ -866,6 +1026,58 @@ def evaluate_five_gates(
             min_seeds=cfg.crn_min_seeds,
             confidence=cfg.crn_confidence,
         )
+        crn_bootstrap = compute_stratified_cluster_bootstrap(
+            paired_results,
+            min_winrate_gain=cfg.min_winrate_gain,
+            min_seeds=cfg.crn_min_seeds,
+            confidence=cfg.crn_confidence,
+            n_resamples=cfg.bootstrap_resamples,
+            seed=cfg.seed,
+        )
+        dual_verdict: dict[str, Any] | None = None
+        if base_eng is not None and cfg.crn_vs_teacher:
+            _, _, _, _, _, inc_paired = _evaluate_crn_gate(
+                base_eng,
+                None,
+                target_spec,
+                metas,
+                cfg.crn_pairs,
+                cfg.threads,
+                cfg.seed,
+                vs_teacher=True,
+                teacher_worlds=resolved_crn["worlds"],
+                teacher_beam=resolved_crn["beam"],
+                teacher_reply=resolved_crn["reply"],
+                net_alpha=resolved_crn["alpha"],
+                net_prior_k=resolved_crn["prior_k"],
+                leaf_top=resolved_crn["leaf_top"],
+                reply_leaf_top=resolved_crn["reply_leaf_top"],
+                mulligan_keep_cost=resolved_crn["mulligan_keep_cost"],
+                belief_mode=resolved_crn["belief_mode"],
+                registry=registry,
+                opponent_pool=cfg.opponent_pool,
+                fixed_work_search=cfg.fixed_work_search,
+            )
+            vs_incumbent_paired = [
+                {
+                    "seed": int(c_rec["seed"]),
+                    "opponent_id": c_rec["opponent_id"],
+                    "opponent_class": c_rec["opponent_class"],
+                    "cand_score": float(c_rec["cand_score"]),
+                    "base_score": float(b_rec["cand_score"]),
+                    "diff": float(c_rec["cand_score"]) - float(b_rec["cand_score"]),
+                }
+                for c_rec, b_rec in zip(paired_results, inc_paired)
+            ]
+            dual_verdict = evaluate_dual_baseline_verdict(
+                paired_results,
+                vs_incumbent_paired,
+                min_teacher_gain=cfg.min_winrate_gain,
+                min_incumbent_gain=cfg.min_incumbent_gain,
+                min_seeds=cfg.crn_min_seeds,
+                n_resamples=cfg.bootstrap_resamples,
+                seed=cfg.seed,
+            )
 
         # Gate 5: 推理延迟门禁（单步前向 P95）
         p95_ms = _measure_latency_p95(cand_eng)
@@ -880,8 +1092,12 @@ def evaluate_five_gates(
         or tactical_status == "insufficient_evidence"
         or tac_top1 >= cfg.min_tactical_top1
     )
-    # Gate 4 严格按配对统计置信下界 > 增益门槛判定，0 增益或样本不足绝不放行
-    crn_ok = (not cfg.require_winrate_gain) or (crn_stats["verdict"] == "pass")
+    # Gate 4 严格按配对统计置信下界 > 增益门槛判定（含双基线分层自助法保护）
+    crn_ok = (not cfg.require_winrate_gain) or (
+        crn_stats["verdict"] == "pass"
+        and crn_bootstrap["verdict"] == "pass"
+        and (dual_verdict is None or bool(dual_verdict["passed"]))
+    )
 
     passed = (
         leg_errors <= cfg.max_legality_errors
@@ -927,6 +1143,8 @@ def evaluate_five_gates(
             "ci_method": str(crn_stats["ci_method"]),
             "verdict": str(crn_stats["verdict"]),
             "crn_stats": crn_stats,
+            "crn_bootstrap": crn_bootstrap,
+            "dual_baseline_verdict": dual_verdict,
             "paired_results": paired_results,
             "config_fingerprint": config_fingerprint,
         },

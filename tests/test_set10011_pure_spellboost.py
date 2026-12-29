@@ -61,8 +61,8 @@ PURE_SPELLBOOST_40: list[int] = (
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_bundle():
     cards, rules, _ = swb_core.load_bundle(str(BUNDLE_PATH))
-    assert cards == 997
-    assert rules == 1298
+    assert cards == 1064
+    assert rules == 1382
 
 
 def _build_main_spec(
@@ -123,29 +123,29 @@ def _attack_action(attacker_slot: int, target_slot: int) -> int:
 def test_bundle_append_only_indices_and_normalizer():
     raw = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
     cards = raw["cards"]
-    assert len(cards) == 997
-    assert len(cards) < 1024
+    assert len(cards) == 1064
+    assert len(cards) < 2048
 
     # 校验既有 0..981 索引锚点零位移（保护已有 ONNX 模型 Embedding 索引）
     assert cards[0]["card_id"] == 10001110
     assert cards[980]["card_id"] == 90074310
     assert cards[981]["card_id"] == 90074320
 
-    tail = cards[982:987]
-    assert [c["card_id"] for c in tail] == [
+    by_id = {c["card_id"]: c for c in cards}
+    for cid in (
         CARD_CUPID_SHOT,
         CARD_WINTER_OWL,
         CARD_SEA_WALK,
         CARD_DOROTHY,
         CARD_PHANTOM_ASSAULT,
-    ]
-    for c in tail:
-        assert c["card_set_id"] == 10011
-        assert c["is_collectible"] is True
+    ):
+        assert cid in by_id
+        assert by_id[cid]["card_set_id"] == 10011
+        assert by_id[cid]["is_collectible"] is True
 
     CardNormalizer.default.cache_clear()
     norm = CardNormalizer.default()
-    assert len(norm.known_bundle_ids) == 997
+    assert len(norm.known_bundle_ids) == 1064
     assert norm.card_name_cn(CARD_CUPID_SHOT) == "丘比特的一击"
     assert norm.card_name_cn(CARD_WINTER_OWL) == "寒空的魔法猫头鹰"
     assert norm.card_name_cn(CARD_SEA_WALK) == "海上漫步"
@@ -209,7 +209,7 @@ def test_winter_owl_fanfare_and_evolve_draw_and_spellboost():
     spec = _build_main_spec(
         me_hand=[CARD_WINTER_OWL, CARD_DOROTHY],
         me_hand_info=[{}, {"spellboost": 0}],
-        me_deck=[CARD_INSIGHT] * 10,
+        me_deck=[CARD_DOROTHY] * 10,
         me_pp=6,
         me_evo=2,
         turns_started=5,
@@ -289,7 +289,7 @@ def test_sea_walk_requires_own_unit_cost_reduction_and_bypasses_ward():
 
     v_after_spell = json.loads(swb_core.live_view(g, 0))
     assert v_after_spell["me"]["pp"] == 1  # 0 费打出，PP 未扣
-    assert v_after_spell["me"]["board"][0]["granted_ignores_ward"] is True
+    assert v_after_spell["me"]["board"][0]["ignores_ward"] is True
 
     # 现在可直接无视守护直击敌方主战者！
     acts_after = g.legal_actions()

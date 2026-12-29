@@ -166,14 +166,14 @@ def test_chimera2005_routes_to_pure_search_and_strict_admission_rules(tmp_path: 
     aces = reg.ace_decks()
     chimera2005 = aces["r_witch_chimera2005_s11"]
 
-    # 1. 针对仓库真实 models/ 目录核验 #5 r_witch_chimera2005_s11
+    # 1. 针对仓库真实 models/ 目录核验 #5 r_witch_chimera2005_s11（已晋级过审则路由命中，否则降级 pure_search）
     real_router = BrainRouter(registry=reg, models_dir=REPO_ROOT / "models", threads=1)
+    rep_2005 = REPO_ROOT / "models" / "r_witch_chimera2005_s11" / "eval_report.json"
+    is_2005_passed = (
+        rep_2005.is_file()
+        and json.loads(rep_2005.read_text(encoding="utf-8")).get("passed") is True
+    )
     route_res, srv = real_router._resolve_route(chimera2005.class_id, chimera2005.cards)
-    assert srv is None
-    assert route_res.routed_model == PURE_SEARCH_MODEL_ID
-    assert route_res.candidate_model == "r_witch_chimera_s11"
-    assert "gate_failed:r_witch_chimera_s11" in route_res.fallback_reason
-
     sword = aces["sword_midrange"]
     g = _advance_to_main_multi_action(
         swb_core.new_game(chimera2005.cards, chimera2005.class_id, sword.cards, sword.class_id, 55, 0)
@@ -185,9 +185,16 @@ def test_chimera2005_routes_to_pure_search_and_strict_admission_rules(tmp_path: 
         opp_class=sword.class_id,
         time_budget_ms=400,
     )
-    assert dec.routed_model == PURE_SEARCH_MODEL_ID
-    assert dec.candidate_model == "r_witch_chimera_s11"
-    assert "gate_failed:r_witch_chimera_s11" in dec.fallback_reason
+    if is_2005_passed:
+        assert srv is not None
+        assert route_res.routed_model == "r_witch_chimera2005_s11"
+        assert dec.routed_model == "r_witch_chimera2005_s11"
+    else:
+        assert srv is None
+        assert route_res.routed_model == PURE_SEARCH_MODEL_ID
+        assert route_res.candidate_model == "r_witch_chimera_s11"
+        assert "gate_failed:r_witch_chimera_s11" in route_res.fallback_reason
+        assert dec.routed_model == PURE_SEARCH_MODEL_ID
 
     # 2. 无 eval_report.json、deck_id 不匹配、JSON 损坏、以及运行期报告被撤销的已缓存 _engines 一律拒载
     dummy_net = EntityActionNet(vocab_size=1024, d_model=64, n_layers=1, nhead=4)

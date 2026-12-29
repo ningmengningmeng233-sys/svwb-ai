@@ -19,6 +19,7 @@ from svwb_ai.utils.atomic_io import atomic_torch_save
 OBS_V3_BYTES = 1024
 ORACLE_OBS_BYTES = 256
 ACTION_DIM = 112
+DEFAULT_VOCAB_SIZE = 2048
 ILLEGAL_LOGIT_FILL = -1e38
 
 
@@ -85,12 +86,13 @@ class EntityActionNet(nn.Module):
 
     def __init__(
         self,
-        vocab_size: int = 1024,
+        vocab_size: int = DEFAULT_VOCAB_SIZE,
         d_model: int = 192,
         n_layers: int = 3,
         nhead: int | None = None,
         action_dim: int = ACTION_DIM,
         use_discrete_hand_emb: bool = False,
+        card_id_dropout: float = 0.0,
     ) -> None:
         super().__init__()
         self.vocab_size = int(vocab_size)
@@ -99,6 +101,7 @@ class EntityActionNet(nn.Module):
         self.nhead = _resolve_nhead(self.d_model, nhead)
         self.action_dim = int(action_dim)
         self.use_discrete_hand_emb = bool(use_discrete_hand_emb)
+        self.card_id_dropout = float(max(0.0, min(0.5, card_id_dropout)))
 
         # 所有卡牌槽位共享同一份词表嵌入（0 = 空槽）
         self.card_emb = nn.Embedding(self.vocab_size, self.d_model, padding_idx=0)
@@ -176,7 +179,32 @@ class EntityActionNet(nn.Module):
             "nhead": self.nhead,
             "action_dim": self.action_dim,
             "use_discrete_hand_emb": self.use_discrete_hand_emb,
+            "card_id_dropout": float(self.card_id_dropout),
         }
+
+    def _apply_card_id_dropout(self, card_ids: torch.Tensor) -> torch.Tensor:
+        """训练期随机遮蔽非零卡牌 ID 为 0（迫使模型同时利用费用/身材/关键词等显式特征，缓解新卡泛化塌缩）。"""
+        if not self.training or self.card_id_dropout <= 0.0:
+            return card_ids
+        keep = (torch.rand(card_ids.shape, device=card_ids.device) >= self.card_id_dropout) | (card_ids == 0)
+        return torch.where(keep, card_ids, torch.zeros_like(card_ids))
+
+    def expand_vocab(self, new_vocab_size: int = DEFAULT_VOCAB_SIZE) -> EntityActionNet:
+        """向后兼容扩充词表（例如 1024 -> 2048）：完整保留旧索引权重，新槽位初始化为零。"""
+        target = int(new_vocab_size)
+        if target <= self.vocab_size:
+            return self
+        old_weight = self.card_emb.weight.detach()
+        new_emb = nn.Embedding(target, self.d_model, padding_idx=0).to(
+            device=old_weight.device,
+            dtype=old_weight.dtype,
+        )
+        with torch.no_grad():
+            new_emb.weight.zero_()
+            new_emb.weight[: self.vocab_size].copy_(old_weight)
+        self.card_emb = new_emb
+        self.vocab_size = target
+        return self
 
     def _masked_card_pool(self, card_ids: torch.Tensor) -> torch.Tensor:
         """对 [B, K] 卡牌索引做非零掩码均值池化，返回 [B, d_model]。"""
@@ -194,7 +222,7 @@ class EntityActionNet(nn.Module):
             [obs_f[:, 0:32], obs_f[:, 288:304], obs_f[:, 816:832], obs_f[:, 978:984]],
             dim=-1,
         )
-        choice_src_id = _decode_u16_le(obs_v3[:, 976:978], self.vocab_size)
+        choice_src_id = self._apply_card_id_dropout(_decode_u16_le(obs_v3[:, 976:978], self.vocab_size))
         cls_tok = (
             self.cls_token.expand(bsz, 1, -1)
             + self.global_proj(g_vec).unsqueeze(1)
@@ -207,7 +235,8 @@ class EntityActionNet(nn.Module):
 
         # 2. 9xHand: [32, 104) -> (B, 9, 8)
         hand_raw = obs_v3[:, 32:104].view(bsz, 9, 8)
-        hand_ids = _decode_u16_le(hand_raw[..., 0:2], self.vocab_size)
+        hand_ids_raw = _decode_u16_le(hand_raw[..., 0:2], self.vocab_size)
+        hand_ids = self._apply_card_id_dropout(hand_ids_raw)
         hand_tok = (
             self.card_emb(hand_ids)
             + self.hand_proj(hand_raw[..., 2:8].float() * (1.0 / 255.0))
@@ -217,7 +246,7 @@ class EntityActionNet(nn.Module):
             hand_cost_raw = hand_raw[..., 2].to(torch.long)
             hand_cost_idx = torch.clamp(hand_cost_raw, min=0, max=24)
             hand_sb_idx = torch.clamp(hand_raw[..., 6].to(torch.long), min=0, max=31)
-            hand_non_empty = hand_ids > 0
+            hand_non_empty = hand_ids_raw > 0
             hand_playable_idx = (
                 hand_non_empty & (hand_cost_raw <= me_mana.unsqueeze(1))
             ).to(torch.long)
@@ -230,7 +259,7 @@ class EntityActionNet(nn.Module):
 
         # 3. 10xBoard: [104, 224) -> (B, 10, 12)
         board_raw = obs_v3[:, 104:224].view(bsz, 10, 12)
-        board_ids = _decode_u16_le(board_raw[..., 0:2], self.vocab_size)
+        board_ids = self._apply_card_id_dropout(_decode_u16_le(board_raw[..., 0:2], self.vocab_size))
         board_tok = (
             self.card_emb(board_ids)
             + self.board_proj(board_raw[..., 2:12].float() * (1.0 / 255.0))
@@ -239,7 +268,7 @@ class EntityActionNet(nn.Module):
 
         # 4. 16xChoice: [224, 288) -> (B, 16, 4)
         choice_raw = obs_v3[:, 224:288].view(bsz, 16, 4)
-        choice_ids = _decode_u16_le(choice_raw[..., 2:4], self.vocab_size)
+        choice_ids = self._apply_card_id_dropout(_decode_u16_le(choice_raw[..., 2:4], self.vocab_size))
         choice_tok = (
             self.card_emb(choice_ids)
             + self.choice_proj(choice_raw[..., 0:2].float() * (1.0 / 255.0))
@@ -248,7 +277,7 @@ class EntityActionNet(nn.Module):
 
         # 5. 10xEmblem: [832, 862) -> (B, 10, 3)
         emb_raw = obs_v3[:, 832:862].view(bsz, 10, 3)
-        emb_ids = _decode_u16_le(emb_raw[..., 0:2], self.vocab_size)
+        emb_ids = self._apply_card_id_dropout(_decode_u16_le(emb_raw[..., 0:2], self.vocab_size))
         emb_tok = (
             self.card_emb(emb_ids)
             + self.emblem_proj(emb_raw[..., 2:3].float() * (1.0 / 255.0))
@@ -257,7 +286,7 @@ class EntityActionNet(nn.Module):
 
         # 6. 8xFaith: [862, 886) -> (B, 8, 3)
         faith_raw = obs_v3[:, 862:886].view(bsz, 8, 3)
-        faith_ids = _decode_u16_le(faith_raw[..., 0:2], self.vocab_size)
+        faith_ids = self._apply_card_id_dropout(_decode_u16_le(faith_raw[..., 0:2], self.vocab_size))
         faith_tok = (
             self.card_emb(faith_ids)
             + self.faith_proj(faith_raw[..., 2:3].float() * (1.0 / 255.0))
@@ -265,10 +294,10 @@ class EntityActionNet(nn.Module):
         )
 
         # 7. DeckSummary (1 token): remaining deck [896, 976) + recent GY [304, 496) + v1 header counts
-        deck_ids = _decode_u16_le(obs_v3[:, 896:976].view(bsz, 40, 2), self.vocab_size)
+        deck_ids = self._apply_card_id_dropout(_decode_u16_le(obs_v3[:, 896:976].view(bsz, 40, 2), self.vocab_size))
         deck_pool = self._masked_card_pool(deck_ids)
         gy_raw = obs_v3[:, 304:496].view(bsz, 64, 3)
-        gy_ids = _decode_u16_le(gy_raw[..., 0:2], self.vocab_size)
+        gy_ids = self._apply_card_id_dropout(_decode_u16_le(gy_raw[..., 0:2], self.vocab_size))
         gy_pool = self._masked_card_pool(gy_ids)
         deck_tok = (
             self.deck_proj(torch.cat([deck_pool, gy_pool, obs_f[:, 296:304]], dim=-1)).unsqueeze(1)
@@ -350,6 +379,7 @@ class EntityActionNet(nn.Module):
             nhead=cfg.get("nhead"),
             action_dim=int(cfg.get("action_dim", ACTION_DIM)),
             use_discrete_hand_emb=bool(cfg.get("use_discrete_hand_emb", False)),
+            card_id_dropout=float(cfg.get("card_id_dropout", 0.0)),
         )
         state = payload.get("model_state", payload)
         net.load_state_dict(state)
@@ -535,3 +565,61 @@ class LocalInferenceEngine:
 
     def close(self) -> None:
         self._active_buffers.clear()
+
+
+def verify_onnx_parity(
+    model: EntityActionNet,
+    onnx_path: str | Path,
+    *,
+    num_samples: int = 8,
+    max_abs_tol: float = 1e-4,
+    min_corr: float = 0.999,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """严密对拍 PyTorch 权重与导出的 ONNX 模型：校验绝对误差、相关系数与合法动作 Argmax 一致率。"""
+    rng = np.random.default_rng(int(seed))
+    n = max(2, int(num_samples))
+    obs = rng.integers(0, 256, size=(n, OBS_V3_BYTES), dtype=np.uint8)
+    mask = np.zeros((n, model.action_dim), dtype=np.bool_)
+    for i in range(n):
+        legal_cnt = int(rng.integers(2, min(16, model.action_dim)))
+        mask[i, rng.choice(model.action_dim, size=legal_cnt, replace=False)] = True
+
+    pt_eng = LocalInferenceEngine.from_model(model, device="cpu")
+    ort_eng = LocalInferenceEngine.from_onnx(onnx_path, providers=["CPUExecutionProvider"])
+    pt_val, pt_logits = pt_eng.predict_batch(obs, action_mask=mask)
+    ort_val, ort_logits = ort_eng.predict_batch(obs, action_mask=mask)
+
+    val_max_diff = float(np.max(np.abs(pt_val - ort_val)))
+    legal_pt = pt_logits[mask]
+    legal_ort = ort_logits[mask]
+    logits_max_diff = float(np.max(np.abs(legal_pt - legal_ort))) if legal_pt.size > 0 else 0.0
+
+    def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
+        if a.size < 2 or float(np.std(a)) < 1e-9 or float(np.std(b)) < 1e-9:
+            return 1.0 if float(np.max(np.abs(a - b))) <= max_abs_tol else 0.0
+        return float(np.corrcoef(a.reshape(-1), b.reshape(-1))[0, 1])
+
+    val_corr = _safe_corr(pt_val, ort_val)
+    logits_corr = _safe_corr(legal_pt, legal_ort)
+    pt_arg = np.argmax(pt_logits, axis=-1)
+    ort_arg = np.argmax(ort_logits, axis=-1)
+    argmax_parity = float(np.mean(pt_arg == ort_arg))
+    passed = bool(
+        val_max_diff <= max_abs_tol
+        and logits_max_diff <= max_abs_tol
+        and val_corr >= min_corr
+        and logits_corr >= min_corr
+        and argmax_parity >= 1.0
+    )
+    return {
+        "passed": passed,
+        "num_samples": n,
+        "val_max_diff": val_max_diff,
+        "logits_max_diff": logits_max_diff,
+        "val_corr": val_corr,
+        "logits_corr": logits_corr,
+        "argmax_parity": argmax_parity,
+        "max_abs_tol": float(max_abs_tol),
+        "min_corr": float(min_corr),
+    }
