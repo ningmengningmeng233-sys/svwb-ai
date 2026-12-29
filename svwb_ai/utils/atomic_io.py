@@ -11,10 +11,37 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 from typing import Any, Callable
 
 import numpy as np
 import torch
+
+
+def _replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    max_retries: int = 5,
+    base_delay_sec: float = 0.02,
+) -> None:
+    """Windows 防杀毒/索引锁冲突的 5 次指数退避 `os.replace` 封装。"""
+    attempts = max(1, int(max_retries))
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(float(base_delay_sec) * (2.0 ** attempt))
+        except OSError as exc:
+            # Windows ERROR_SHARING_VIOLATION (32) / ERROR_ACCESS_DENIED (5)
+            winerr = getattr(exc, "winerror", None)
+            if winerr in (5, 32) and attempt + 1 < attempts:
+                time.sleep(float(base_delay_sec) * (2.0 ** attempt))
+                continue
+            raise
 
 
 def _atomic_write_via_temp(path: str | Path, writer: Callable[[Any], None]) -> Path:
@@ -33,7 +60,7 @@ def _atomic_write_via_temp(path: str | Path, writer: Callable[[Any], None]) -> P
         tmp_file.flush()
         os.fsync(tmp_file.fileno())
         tmp_file.close()
-        os.replace(tmp_path, out_path)
+        _replace_with_retry(tmp_path, out_path)
     except BaseException:
         try:
             if not tmp_file.closed:

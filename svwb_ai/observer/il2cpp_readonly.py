@@ -8,6 +8,7 @@ import json
 import struct
 import time
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence
@@ -36,6 +37,7 @@ PROCESS_VM_READ = 0x0010
 PROCESS_QUERY_INFORMATION = 0x0400
 MEM_COMMIT = 0x1000
 MEM_PRIVATE = 0x20000
+MEM_MAPPED = 0x40000
 PAGE_READABLE = (0x02, 0x04, 0x20, 0x40, 0x80)
 STILL_ACTIVE = 259
 TH32CS_SNAPPROCESS = 0x00000002
@@ -214,9 +216,10 @@ class MemoryBackend(ABC):
         heap: bool = True,
         *,
         max_regions: int = 16384,
+        include_mapped: bool = False,
     ) -> list[tuple[int, int]]:
         """枚举目标进程可读虚拟内存区间列表 `(base_addr, size)`。"""
-        _ = heap, max_regions
+        _ = heap, max_regions, include_mapped
         return []
 
     def close(self) -> None:
@@ -352,11 +355,16 @@ class Win32ReadProcessMemoryBackend(MemoryBackend):
         return buf.raw
 
     def readable_ranges(
-        self, heap: bool = True, *, max_regions: int = 16384
+        self,
+        heap: bool = True,
+        *,
+        max_regions: int = 16384,
+        include_mapped: bool = False,
     ) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
         addr = 0x10000
         mbi = _MEMORY_BASIC_INFORMATION()
+        allowed_types = (MEM_PRIVATE, MEM_MAPPED) if include_mapped else (MEM_PRIVATE,)
         while addr < 0x7FFFFFFF0000:
             res = self._k32.VirtualQueryEx(
                 self._handle,
@@ -374,7 +382,7 @@ class Win32ReadProcessMemoryBackend(MemoryBackend):
             low_prot = prot & 0xFF
             if mbi.State == MEM_COMMIT and not (prot & 0x700):
                 if heap:
-                    if int(mbi.Type) == MEM_PRIVATE and low_prot in (0x04, 0x08, 0x40, 0x80):
+                    if int(mbi.Type) in allowed_types and low_prot in (0x04, 0x08, 0x40, 0x80):
                         out.append((base, size))
                 elif low_prot in PAGE_READABLE or low_prot == 0x08:
                     out.append((base, size))
@@ -491,8 +499,9 @@ class MockBufferMemoryBackend(MemoryBackend):
         heap: bool = True,
         *,
         max_regions: int = 16384,
+        include_mapped: bool = False,
     ) -> list[tuple[int, int]]:
-        _ = heap
+        _ = heap, include_mapped
         if not self._mem or max_regions <= 0:
             return []
         addrs = sorted(self._mem.keys())
@@ -751,6 +760,282 @@ class DualClientReader:
         self.session: ClientSession | None = None
         self._class_ptr_cache: dict[str, int] = {}
         self._ended_battle_views: set[tuple[int, int]] = set()
+        self.scan_threads: int = 4
+        self.scan_chunk_bytes: int = 16 * 1024 * 1024  # 16 MB 并行 RPM 块大小
+        self.stall_rescan_sec: float = 25.0
+        self._last_frame_sig: tuple[Any, ...] | None = None
+        self._last_frame_advance_ts: float = time.monotonic()
+        self._last_deck_count: int | None = None
+        self._deck_jump_detected: bool = False
+
+    def note_frame_progress(self, frame: RawBattleFrame | None, now: float | None = None) -> bool:
+        """追踪帧推进时间与牌库突跳（deck_count 突增 >10 表示换局/旧指针失效），返回是否触发异常重置。"""
+        ts = float(time.monotonic() if now is None else now)
+        if frame is None:
+            self._last_frame_sig = None
+            self._last_deck_count = None
+            return False
+        sig = (
+            frame.phase,
+            frame.turn,
+            frame.is_my_turn,
+            frame.me.hp,
+            frame.opp.hp,
+            frame.me.pp,
+            len(frame.me.hand),
+            len(frame.me.field),
+            len(frame.opp.field),
+            frame.me.deck_count,
+            frame.me_result,
+        )
+        jumped = False
+        if (
+            self._last_deck_count is not None
+            and frame.phase in ("main", "opponent")
+            and (frame.me.deck_count - self._last_deck_count) > 10
+        ):
+            jumped = True
+            self._deck_jump_detected = True
+        self._last_deck_count = int(frame.me.deck_count)
+        if sig != self._last_frame_sig:
+            self._last_frame_sig = sig
+            self._last_frame_advance_ts = ts
+        return jumped
+
+    def should_force_rescan(self, now: float | None = None, *, stall_sec: float | None = None) -> tuple[bool, str]:
+        """检查是否满足 25 秒停滞自动重扫或 deck_count 突跳重扫条件。"""
+        ts = float(time.monotonic() if now is None else now)
+        thresh = float(self.stall_rescan_sec if stall_sec is None else stall_sec)
+        if self._deck_jump_detected:
+            self._deck_jump_detected = False
+            return True, "deck_count_jump"
+        if self._last_frame_sig is not None and (ts - self._last_frame_advance_ts) >= thresh:
+            self._last_frame_advance_ts = ts
+            return True, "stall_timeout_25s"
+        return False, ""
+
+    def _parallel_scan_needle(
+        self,
+        ranges: Sequence[tuple[int, int]],
+        needles: Sequence[bytes],
+        *,
+        deadline: float,
+        max_bytes: int,
+        align: int = 1,
+        max_hits: int = 64,
+    ) -> list[int]:
+        """4~8 线程 16MB 并行 RPM 特征串扫描（非对齐步进防漏扫、重叠区严格保序去重）。"""
+        assert self.backend is not None
+        if not ranges or not needles:
+            return []
+        chunk_sz = max(4 * 1024 * 1024, int(self.scan_chunk_bytes))
+        overlap = max(64, max(len(nd) for nd in needles) - 1)
+        tasks: list[tuple[int, int]] = []
+        budget = max(1, int(max_bytes))
+        for base, size in ranges:
+            off = 0
+            while off < size and budget > 0:
+                ln = min(chunk_sz, size - off, budget)
+                tasks.append((base + off, ln))
+                budget -= ln
+                if ln <= overlap or off + ln >= size:
+                    off += ln
+                else:
+                    off += ln - overlap
+            if budget <= 0:
+                break
+
+        step_align = max(1, int(align))
+
+        def _scan_one(span: tuple[int, int]) -> list[int]:
+            if time.monotonic() >= deadline:
+                return []
+            addr, ln = span
+            buf = self.backend.read_mem(addr, ln)  # type: ignore[union-attr]
+            if not buf:
+                return []
+            local_hits: list[int] = []
+            local_seen: set[int] = set()
+            for nd in needles:
+                pos = buf.find(nd)
+                while pos >= 0:
+                    hit_addr = addr + pos
+                    rem = hit_addr % step_align if step_align > 1 else 0
+                    if rem == 0:
+                        if hit_addr not in local_seen:
+                            local_seen.add(hit_addr)
+                            local_hits.append(hit_addr)
+                            if len(local_hits) >= max_hits:
+                                return local_hits
+                        pos = buf.find(nd, pos + step_align)
+                    else:
+                        # 推进到下一个对齐槽位，严防按 +align 跳过紧邻的真实对齐指针
+                        pos = buf.find(nd, pos + (step_align - rem))
+            return local_hits
+
+        use_threads = (
+            not isinstance(self.backend, MockBufferMemoryBackend)
+            and len(tasks) > 1
+            and int(self.scan_threads) > 1
+        )
+        hits: list[int] = []
+        seen_hits: set[int] = set()
+
+        def _merge(sub: list[int]) -> bool:
+            for h in sub:
+                if h not in seen_hits:
+                    seen_hits.add(h)
+                    hits.append(h)
+                    if len(hits) >= max_hits:
+                        return True
+            return False
+
+        if use_threads:
+            workers = max(2, min(8, int(self.scan_threads), len(tasks)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for sub in pool.map(_scan_one, tasks):
+                    if sub and _merge(sub):
+                        break
+        else:
+            for sp in tasks:
+                if time.monotonic() >= deadline:
+                    break
+                sub = _scan_one(sp)
+                if sub and _merge(sub):
+                    break
+        return hits[:max_hits]
+
+    _UI_VIEW_PROBE_CLASSES: tuple[str, ...] = (
+        "ReconnectDialog",
+        "NetworkErrorDialog",
+        "MaintenanceDialog",
+        "ErrorDialog",
+        "BanNoticeDialog",
+        "DailyMissionElementView",
+        "MissionDialog",
+        "MissionPopup",
+        "DeckSelectView",
+        "DeckEditView",
+        "BattleModeSelectView",
+    )
+
+    def _is_ui_instance_active(self, dyn: Any, obj_addr: int) -> bool:
+        """校验反射命中的 UI View 对象是否存活且处于打开/可见态，杜绝已销毁或隐藏缓存误报。"""
+        try:
+            k, _ = dyn.class_of(obj_addr)
+            if not k:
+                return False
+            flds = dyn.fields(k)
+            if not isinstance(flds, dict):
+                return True
+            cached_off = flds.get("m_cachedptr")
+            if cached_off is not None and dyn._ptr(obj_addr + cached_off) == 0:
+                return False
+            for flag_name in (
+                "_isopen",
+                "isopen",
+                "<isopen>k__backingfield",
+                "_isvisible",
+                "isvisible",
+                "<isvisible>k__backingfield",
+                "_isactive",
+                "isactive",
+                "<isactive>k__backingfield",
+            ):
+                off = flds.get(flag_name)
+                if off is not None:
+                    raw = dyn._read(obj_addr + off, 1)
+                    if raw == b"\x00":
+                        return False
+                    if raw == b"\x01":
+                        return True
+            return True
+        except Exception:
+            return False
+
+    def _probe_active_ui_view_names(
+        self,
+        dyn: Any,
+        *,
+        max_scan_bytes: int = 32 * 1024 * 1024,
+        timeout_sec: float = 0.18,
+    ) -> set[str]:
+        """基于真实堆中存活且激活的 UI View 对象实例探测当前界面，绝不读取静态元数据类表。"""
+        active_names: set[str] = set()
+        if dyn is None or not hasattr(dyn, "find_objects"):
+            return active_names
+        try:
+            hits = dyn.find_objects(
+                self._UI_VIEW_PROBE_CLASSES,
+                max_scan_bytes=max_scan_bytes,
+                deadline=time.monotonic() + max(0.03, float(timeout_sec)),
+            )
+        except Exception:
+            return active_names
+        if not isinstance(hits, Mapping):
+            return active_names
+        for cname, addrs in hits.items():
+            for addr in addrs or ():
+                if self._is_ui_instance_active(dyn, int(addr)):
+                    active_names.add(str(cname))
+                    break
+        return active_names
+
+    def detect_ui_screen(
+        self,
+        *,
+        in_battle: bool = False,
+        missions: Sequence[Any] | None = None,
+        chest_state: Any = None,
+        live_decks: Sequence[Any] | None = None,
+        ui_view_names: Sequence[str] | None = None,
+        dynamic_reader: Any = None,
+        probe_ui_views: bool = True,
+    ) -> str:
+        """真实 UI View 状态机检测器：基于存活激活态实例区分 battle/disconnected/unknown_popup/chest_popup/missions/deck_select/mode_select/lobby。"""
+        if self.backend is not None and not self.backend.is_alive():
+            return "disconnected"
+        if in_battle:
+            return "battle"
+
+        names: set[str] = {str(n).strip() for n in (ui_view_names or ()) if str(n).strip()}
+        dyn = dynamic_reader if dynamic_reader is not None else self.dynamic_reader
+        if not names and probe_ui_views and dyn is not None and self.backend is not None:
+            names = self._probe_active_ui_view_names(dyn)
+
+        lower_names = {n.lower() for n in names}
+        if any(k in ln for ln in lower_names for k in ("reconnect", "networkerror", "disconnect")):
+            return "disconnected"
+        if any(k in ln for ln in lower_names for k in ("maintenance", "errordialog", "bannotice", "unexpecteddialog")):
+            return "unknown_popup"
+
+        if chest_state is not None:
+            camp_on = bool(
+                chest_state.get("campaign_active", False)
+                if isinstance(chest_state, Mapping)
+                else getattr(chest_state, "campaign_active", False)
+            )
+            rew_cnt = int(
+                (
+                    chest_state.get("reward_count", 0)
+                    if isinstance(chest_state, Mapping)
+                    else getattr(chest_state, "reward_count", 0)
+                )
+                or 0
+            )
+            if camp_on and rew_cnt > 0:
+                return "chest_popup"
+
+        if any(k in ln for ln in lower_names for k in ("dailymissionelementview", "missiondialog", "missionpopup")):
+            return "missions"
+        if any(k in ln for ln in lower_names for k in ("deckselect", "deckedit", "decklistpopup")):
+            return "deck_select"
+        if any(k in ln for ln in lower_names for k in ("battlemodeselect", "arenamode", "rankedmode")):
+            return "mode_select"
+        if missions and any(k in ln for ln in lower_names for k in ("missionsection",)):
+            return "missions"
+        _ = live_decks
+        return "lobby"
 
     def _infer_class_id_from_cards(
         self,
@@ -790,47 +1075,34 @@ class DualClientReader:
         assert self.backend is not None and self.inspector is not None
 
         needle_str = b"\x00" + class_name_target.encode("ascii") + b"\x00"
-        name_addrs: list[int] = []
-        scanned = 0
-        chunk_sz = 4 * 1024 * 1024
-        for base, size in ranges:
-            off = 0
-            while off < size and time.monotonic() < deadline and scanned < max_bytes:
-                ln = min(chunk_sz, size - off)
-                buf = self.backend.read_mem(base + off, ln)
-                scanned += ln
-                if buf:
-                    pos = buf.find(needle_str)
-                    while pos >= 0:
-                        name_addrs.append(base + off + pos + 1)
-                        pos = buf.find(needle_str, pos + 1)
-                off += ln if ln <= 64 or off + ln >= size else ln - 64
-            if name_addrs:
-                break
-
+        raw_str_hits = self._parallel_scan_needle(
+            ranges,
+            [needle_str],
+            deadline=deadline,
+            max_bytes=max_bytes,
+            align=1,
+            max_hits=8,
+        )
+        name_addrs = [h + 1 for h in raw_str_hits]
         if not name_addrs:
             return None
 
         ptr_needles = [struct.pack("<Q", addr) for addr in name_addrs[:8]]
-        scanned = 0
-        for base, size in ranges:
-            off = 0
-            while off < size and time.monotonic() < deadline and scanned < max_bytes:
-                ln = min(chunk_sz, size - off)
-                buf = self.backend.read_mem(base + off, ln)
-                scanned += ln
-                if buf:
-                    for pn in ptr_needles:
-                        pos = buf.find(pn)
-                        while pos >= 0:
-                            klass = base + off + pos - 16
-                            if klass > 0 and klass % 8 == 0:
-                                flds = self.inspector.fields_for(klass)
-                                if all(req in flds for req in required_fields):
-                                    self._class_ptr_cache[class_name_target] = klass
-                                    return klass
-                            pos = buf.find(pn, pos + 8)
-                off += ln if ln <= 64 or off + ln >= size else ln - 64
+        ptr_hits = self._parallel_scan_needle(
+            ranges,
+            ptr_needles,
+            deadline=deadline,
+            max_bytes=max_bytes,
+            align=8,
+            max_hits=64,
+        )
+        for pos_addr in ptr_hits:
+            klass = pos_addr - 16
+            if klass > 0 and klass % 8 == 0:
+                flds = self.inspector.fields_for(klass)
+                if all(req in flds for req in required_fields):
+                    self._class_ptr_cache[class_name_target] = klass
+                    return klass
         return None
 
     def discover_battle_roots(
@@ -934,7 +1206,9 @@ class DualClientReader:
                                 if ally and oppo and self.inspector.instance_of(oppo, "BattlePlayerViewOppo"):
                                     self.root_address = cand
                                     return True
-                            pos = buf.find(pat, pos + 8)
+                                pos = buf.find(pat, pos + 8)
+                            else:
+                                pos = buf.find(pat, pos + (8 - (cand % 8)))
                     off += ln if ln <= 64 or off + ln >= size else ln - 64
             return False
 
@@ -976,13 +1250,13 @@ class DualClientReader:
                                 and hptr
                                 and fptr
                                 and 0 <= deck <= 60
-                                and 0 <= life <= 30
+                                and 0 <= life <= 99
                             ):
                                 # 二次用完整 MPO 解析器核验，彻底过滤 FieldInfo.owner 等伪命中指针
                                 parsed = self._read_mpo_player(cand, is_opponent=False)
                                 if parsed is not None:
                                     candidates.append((int(turn or 0), len(parsed.hand), int(life), cand))
-                        pos = buf.find(pat, pos + 8)
+                        pos = buf.find(pat, pos + (8 if cand % 8 == 0 else (8 - (cand % 8))))
                 off += ln if ln <= 64 or off + ln >= size else ln - 64
             if len(candidates) >= 16:
                 break
@@ -1020,6 +1294,12 @@ class DualClientReader:
                     "process_names", ["MuMu模拟器x影之诗高清版.exe"]
                 ),
             ),
+            (
+                "mumu_android",
+                profiles.get("mumu_android", {}).get(
+                    "process_names", ["MuMuVMMHeadless.exe", "MuMuNxDevice.exe"]
+                ),
+            ),
         ]
         by_lower = {name.lower(): (pid, name) for pid, name in procs}
         for profile_name, names in candidates:
@@ -1028,7 +1308,61 @@ class DualClientReader:
                 if hit is None:
                     continue
                 pid, actual_name = hit
-                backend = Win32ReadProcessMemoryBackend(pid)
+                host_backend: MemoryBackend = Win32ReadProcessMemoryBackend(pid)
+                backend: MemoryBackend = host_backend
+                if profile_name == "mumu_android":
+                    try:
+                        from svwb_ai.observer.vm_guest import (
+                            GuestPhysicalMemory,
+                            MuMuVmGuestMemoryBackend,
+                            discover_pml4_candidates,
+                            find_primary_guest_ram_segments,
+                        )
+
+                        segs = find_primary_guest_ram_segments(
+                            host_backend.readable_ranges(heap=True, include_mapped=True)
+                        )
+                        if not segs:
+                            host_backend.close()
+                            continue
+                        gram = GuestPhysicalMemory(host_backend, segs)
+                        cands = discover_pml4_candidates(gram, max_scan_bytes=256 * 1024 * 1024)
+                        if not cands:
+                            host_backend.close()
+                            continue
+                        # 遍历显著簇候选 CR3 探测 IL2CPP/Unity 特征，严禁盲取 cands[0] 误绑安卓系统进程
+                        sig_needles = (
+                            b"\x00BattleViewServerData\x00",
+                            b"\x00BattleStatePlayerMpo\x00",
+                            b"\x00Il2CppClass\x00",
+                            b"UnityPlayer",
+                        )
+                        chosen_vm: MemoryBackend | None = None
+                        probe_pool = [c for c in cands if c.significant][:16] or cands[:8]
+                        for cand in probe_pool:
+                            vm_try = MuMuVmGuestMemoryBackend(host_backend, gram, cand.cr3_gpa)
+                            vranges = vm_try.readable_ranges(heap=True, max_regions=256)
+                            budget_probe = 16 * 1024 * 1024
+                            matched_sig = False
+                            for vbase, vsize in vranges:
+                                if budget_probe <= 0:
+                                    break
+                                take = min(vsize, 1024 * 1024, budget_probe)
+                                chunk = vm_try.read_mem(vbase, take)
+                                budget_probe -= take
+                                if chunk and any(nd in chunk for nd in sig_needles):
+                                    matched_sig = True
+                                    break
+                            if matched_sig:
+                                chosen_vm = vm_try
+                                break
+                        if chosen_vm is None:
+                            host_backend.close()
+                            continue
+                        backend = chosen_vm
+                    except Exception:
+                        host_backend.close()
+                        continue
                 self.backend = backend
                 self.client_profile = profile_name
                 self.inspector = Il2CppInspector(backend)

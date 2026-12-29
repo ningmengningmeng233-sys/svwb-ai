@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import ctypes
+import ctypes.wintypes as wt
 import json
 import logging
+from pathlib import Path
 import sys
 import threading
 import time
@@ -16,16 +18,21 @@ from svwb_ai import swb_core
 from svwb_ai.actuator.coords import BoardCoordMapper, load_coord_overrides
 from svwb_ai.actuator.executor import ActuatorController
 from svwb_ai.brain.remote_client import BrainBackend, RemoteBrainClient
-from svwb_ai.brain.router import BrainDecision, BrainRouter
+from svwb_ai.brain.router import BrainDecision, BrainRouter, END_TURN
 from svwb_ai.decks import DeckRegistry, decode_any_deckcode
 from svwb_ai.missions.lobby_driver import ZeroOcrLobbyDriver
 from svwb_ai.missions.models import AutopilotDecision, to_plain_dict
-from svwb_ai.observer.il2cpp_readonly import DualClientReader, RawBattleFrame
+from svwb_ai.observer.il2cpp_readonly import DualClientReader, RawBattleFrame, enumerate_processes
 from svwb_ai.observer.ledger import MatchLedger
 from svwb_ai.observer.mem_reflection import DynamicIl2CppReader, LayoutError, ReflectionError
 from svwb_ai.overlay.advisor_window import ShadowAdvisorOverlay
 from svwb_ai.overlay.view_model import AdvisorViewModel
 from svwb_ai.rl import ensure_bundle_loaded
+from svwb_ai.utils.win_guards import (
+    SingleInstanceMutex,
+    WindowRectFollower,
+    check_elevation_preflight,
+)
 from svwb_ai.web.server import LobbySnapshot, WorkbenchState, create_workbench_server
 
 if TYPE_CHECKING:
@@ -47,28 +54,111 @@ def _enable_dpi_awareness() -> None:
             pass
 
 
-def _find_game_hwnd(pid: int) -> int | None:
-    if sys.platform != "win32" or pid <= 0:
+_MUMU_RENDERER_EXE_NAMES: tuple[str, ...] = (
+    "mumuplayer.exe",
+    "mumunxmain.exe",
+    "mumuplayerglobal.exe",
+)
+
+
+def _find_visible_hwnd_for_pids(target_pids: set[int], *, min_w: int = 640, min_h: int = 360) -> int | None:
+    if sys.platform != "win32" or not target_pids:
         return None
-    found: list[int] = []
+    found: list[tuple[int, int]] = []  # (area, hwnd)
     try:
-        user32 = ctypes.windll.user32
-        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        user32.EnumWindows.argtypes = (WNDENUMPROC, wt.LPARAM)
+        user32.EnumWindows.restype = wt.BOOL
+        user32.IsWindowVisible.argtypes = (wt.HWND,)
+        user32.IsWindowVisible.restype = wt.BOOL
+        user32.IsIconic.argtypes = (wt.HWND,)
+        user32.IsIconic.restype = wt.BOOL
+        user32.GetWindowThreadProcessId.argtypes = (wt.HWND, ctypes.POINTER(wt.DWORD))
+        user32.GetWindowThreadProcessId.restype = wt.DWORD
+        user32.GetClientRect.argtypes = (wt.HWND, ctypes.POINTER(wt.RECT))
+        user32.GetClientRect.restype = wt.BOOL
 
         def _cb(hwnd: int, _lparam: int) -> bool:
-            if not user32.IsWindowVisible(hwnd):
+            h = wt.HWND(int(hwnd))
+            if not user32.IsWindowVisible(h) or user32.IsIconic(h):
                 return True
-            proc_id = ctypes.c_ulong(0)
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
-            if int(proc_id.value) == pid:
-                found.append(int(hwnd))
-                return False
+            proc_id = wt.DWORD(0)
+            user32.GetWindowThreadProcessId(h, ctypes.byref(proc_id))
+            if int(proc_id.value) in target_pids:
+                rc = wt.RECT()
+                if user32.GetClientRect(h, ctypes.byref(rc)):
+                    w = int(rc.right - rc.left)
+                    h_px = int(rc.bottom - rc.top)
+                    if w >= min_w and h_px >= min_h:
+                        found.append((w * h_px, int(hwnd)))
             return True
 
         user32.EnumWindows(WNDENUMPROC(_cb), 0)
     except Exception:
         return None
-    return found[0] if found else None
+    if not found:
+        return None
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found[0][1]
+
+
+def _find_game_hwnd(pid: int, client_profile: str = "") -> int | None:
+    """按 64 位安全 Win32 签名定位游戏主渲染窗（过滤 <640x360 辅窗，MuMu 无头 VMM 回退渲染器进程）。"""
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    hwnd = _find_visible_hwnd_for_pids({int(pid)})
+    if hwnd is not None:
+        return hwnd
+    if str(client_profile or "").strip().lower() == "mumu_android":
+        renderer_pids = {
+            int(p) for p, name in enumerate_processes() if name.lower() in _MUMU_RENDERER_EXE_NAMES
+        }
+        if renderer_pids:
+            return _find_visible_hwnd_for_pids(renderer_pids)
+    return None
+
+
+def build_ranked_candidates(decision: BrainDecision, phase: str) -> list[int]:
+    """从 BrainDecision.action_q 构建有序 Top-K 候选列表，并在 main 阶段末尾追加 END_TURN 兜底防烧绳。"""
+    ranked: list[int] = [int(decision.recommended_action)]
+    action_q = getattr(decision, "action_q", None)
+    if isinstance(action_q, dict) and action_q:
+        ordered = sorted(action_q.items(), key=lambda kv: float(kv[1]), reverse=True)
+        for aid, _q in ordered:
+            aid_i = int(aid)
+            if aid_i not in ranked:
+                ranked.append(aid_i)
+    if str(phase or "").strip().lower() == "main" and END_TURN not in ranked:
+        ranked.append(END_TURN)
+    return ranked
+
+
+def _describe_action_safe(game: Any, action_id: int) -> dict[str, Any] | None:
+    """同时兼容模块函数 `swb_core.describe_action(game, aid)` 与实例方法 `game.describe_action(aid)`。"""
+    if game is None:
+        return None
+    raw: Any = None
+    try:
+        if hasattr(swb_core, "describe_action"):
+            raw = swb_core.describe_action(game, int(action_id))
+        elif hasattr(game, "describe_action"):
+            raw = game.describe_action(int(action_id))
+    except Exception:
+        try:
+            if hasattr(game, "describe_action"):
+                raw = game.describe_action(int(action_id))
+        except Exception:
+            return None
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+    return None
 
 
 def _resolve_initial_deck(deck_arg: str | None) -> list[int]:
@@ -422,9 +512,15 @@ class _LobbySyncWorker:
         self._interval_sec = max(0.05, float(interval_sec))
         self._in_battle_event = in_battle_event or threading.Event()
         self._stop_event = stop_event or threading.Event()
+        self._wake_event = threading.Event()
+        self._last_sync_ts: float = 0.0
         self._worker_backend: Any = None
         self._worker_dyn: DynamicIl2CppReader | None = None
         self._thread: threading.Thread | None = None
+
+    def trigger_refresh(self) -> None:
+        """唤醒后台大厅同步线程执行按需轻量刷新（用于大厅点击后即时核验）。"""
+        self._wake_event.set()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -438,6 +534,7 @@ class _LobbySyncWorker:
 
     def stop(self, timeout: float = 1.0) -> None:
         self._stop_event.set()
+        self._wake_event.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
 
@@ -480,15 +577,24 @@ class _LobbySyncWorker:
             read_missions_fn=lambda: dyn.read_missions(master=self._mm_reader),
             read_chest_fn=dyn.read_victory_chest,
             wb_state=self._wb_state,
-            screen_fn=lambda: "battle" if self._in_battle_event.is_set() else "lobby",
+            screen_fn=lambda: self._reader.detect_ui_screen(
+                in_battle=self._in_battle_event.is_set(),
+                missions=self._wb_state.get_missions_status().get("missions"),
+                chest_state=self._wb_state.get_missions_status().get("chest_state"),
+                dynamic_reader=dyn,
+            ),
             error_prefix="后台大厅任务/卡组同步失败",
             stop_event=self._stop_event,
         )
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
-            self.sync_once()
-            self._stop_event.wait(self._interval_sec)
+            self._wake_event.clear()
+            now = time.monotonic()
+            if now - self._last_sync_ts >= 0.15:
+                self._last_sync_ts = now
+                self.sync_once()
+            self._wake_event.wait(self._interval_sec)
 
 
 def sync_lobby_and_step_autopilot(
@@ -504,11 +610,23 @@ def sync_lobby_and_step_autopilot(
     read_decks_fn = getattr(reader, "read_lobby_decks", None)
     read_missions_fn = getattr(reader, "read_daily_missions", None)
     read_chest_fn = getattr(reader, "read_victory_chest", None)
+    detect_screen_fn = getattr(reader, "detect_ui_screen", None)
     ok = _collect_lobby_state(
         read_decks_fn=read_decks_fn if callable(read_decks_fn) else None,
         read_missions_fn=(lambda: read_missions_fn(master=mm_reader)) if callable(read_missions_fn) else None,
         read_chest_fn=read_chest_fn if callable(read_chest_fn) else None,
         wb_state=wb_state,
+        screen_fn=(
+            (
+                lambda: detect_screen_fn(
+                    in_battle=False,
+                    missions=wb_state.get_missions_status().get("missions"),
+                    chest_state=wb_state.get_missions_status().get("chest_state"),
+                )
+            )
+            if callable(detect_screen_fn)
+            else None
+        ),
         error_prefix="大厅任务/卡组同步失败",
     )
     if not ok:
@@ -543,6 +661,16 @@ def run_advisor_loop(
     """同时拉起本地试炼台、影子参谋悬浮窗、每日任务托管与闭环自动出牌控制器。"""
     if not headless:
         _enable_dpi_awareness()
+        elev_info = check_elevation_preflight()
+        if not elev_info.get("is_elevated"):
+            _LOGGER.info("权限预检：%s", elev_info.get("message_cn"))
+    instance_mutex: SingleInstanceMutex | None = None
+    if not once and not headless:
+        instance_mutex = SingleInstanceMutex(Path(__file__).resolve().parents[1], tag=f"advisor_{port}")
+        if not instance_mutex.acquire():
+            raise RuntimeError(
+                f"检测到同目录已存在运行中的 SVWB 参谋实例（端口 {port}），已拒绝重复双开"
+            )
     ensure_bundle_loaded()
     coord_overrides = load_coord_overrides(coords_file) if coords_file else None
     deck_cards = _resolve_initial_deck(deck)
@@ -602,6 +730,8 @@ def run_advisor_loop(
             actuator.close()
             server.shutdown()
             server.server_close()
+            if instance_mutex is not None:
+                instance_mutex.release()
         return
 
     reader = DualClientReader()
@@ -618,11 +748,16 @@ def run_advisor_loop(
     if not once:
         lobby_worker.start()
 
+    def _read_lobby_snapshot_with_wake() -> LobbySnapshot:
+        lobby_worker.trigger_refresh()
+        return wb_state.get_lobby_snapshot()
+
     lobby_driver = ZeroOcrLobbyDriver(
         actuator.coords,
         actuator.mouse,
         emergency_stop=actuator.mouse.is_emergency_stopped,
-        state_reader=wb_state.get_lobby_snapshot,
+        state_reader=_read_lobby_snapshot_with_wake,
+        verify_timeout_sec=4.0,
     )
     view_model = AdvisorViewModel()
     overlay = ShadowAdvisorOverlay(view_model=view_model, headless=headless)
@@ -630,10 +765,42 @@ def run_advisor_loop(
     last_attach_try = 0.0
     last_scan_try = 0.0
     last_lobby_step = 0.0
+    last_rect_sync = 0.0
+    last_hwnd_rebind = 0.0
+    active_hwnd: int | None = None
     last_spec_sig: str | None = None
+    last_game: Any = None
     last_decision: Any = None
     last_action_desc: dict[str, Any] | None = None
     match_result_recorded = False
+
+    def _query_active_client_rect() -> tuple[int, int, int, int] | None:
+        if not active_hwnd:
+            return None
+        try:
+            mapped = BoardCoordMapper.from_hwnd(
+                active_hwnd,
+                overrides=coord_overrides,
+                client_profile=actuator.config.client_profile,
+            )
+            return (mapped.client_left, mapped.client_top, mapped.client_width, mapped.client_height)
+        except Exception:
+            return None
+
+    def _apply_followed_rect(rect: tuple[int, int, int, int]) -> None:
+        l_px, t_px, w_px, h_px = rect
+        updated_coords = BoardCoordMapper.from_client_rect(
+            l_px,
+            t_px,
+            w_px,
+            h_px,
+            overrides=coord_overrides,
+            client_profile=actuator.config.client_profile,
+        )
+        actuator.coords = updated_coords
+        lobby_driver.coords = updated_coords
+
+    rect_follower = WindowRectFollower(_query_active_client_rect, _apply_followed_rect)
 
     def _poll_latest_snap():
         nxt = reader.read_frame()
@@ -644,24 +811,40 @@ def run_advisor_loop(
     try:
         while True:
             now = time.monotonic()
-            # 1. 自动只读附着国服或国际服客户端，并在附着后动态绑定窗口真实坐标
+            # 1. 自动只读附着国服/国际服/MuMu 12 全端客户端，并在附着后动态绑定窗口真实坐标
             if reader.session is None and not once and (now - last_attach_try >= 2.0):
                 last_attach_try = now
                 sess = reader.attach_any()
-                if sess is not None and not headless:
-                    hwnd = _find_game_hwnd(sess.pid)
-                    if hwnd:
-                        try:
-                            actuator.coords = BoardCoordMapper.from_hwnd(
-                                hwnd,
-                                overrides=coord_overrides,
-                            )
-                            lobby_driver.coords = actuator.coords
-                        except Exception:
-                            pass
+                if sess is not None:
+                    actuator.config.client_profile = sess.profile
+                    if not headless:
+                        active_hwnd = _find_game_hwnd(sess.pid, sess.profile)
+                        if active_hwnd:
+                            rect_follower.poll_once()
+                            last_rect_sync = now
 
-            # 2. 读取当前帧并先完成终局记账，再在无活跃对局或终局态节流扫描下一局根指针
+            # 1.5 500ms 动态窗口尺寸与位置跟随（含窗口失焦/最小化恢复后的定期重绑）
+            if not headless and reader.session is not None:
+                if active_hwnd is None and (now - last_hwnd_rebind >= 2.0):
+                    last_hwnd_rebind = now
+                    active_hwnd = _find_game_hwnd(reader.session.pid, reader.session.profile)
+                if active_hwnd is not None and (now - last_rect_sync >= 0.5):
+                    last_rect_sync = now
+                    if _query_active_client_rect() is None:
+                        active_hwnd = None
+                    else:
+                        rect_follower.poll_once()
+
+            # 2. 读取当前帧、25s 停滞/牌库突跳检测与终局记账，再在需要时节流重扫根指针
             frame = reader.read_frame()
+            reader.note_frame_progress(frame, now)
+            force_rescan, rescan_reason = reader.should_force_rescan(now)
+            if force_rescan:
+                _LOGGER.info("触发对局内存根指针自动重扫（原因：%s）", rescan_reason)
+                reader.battle_view_server_data_address = None
+                reader.root_address = None
+                reader.me_mpo_address = None
+                reader.opp_mpo_address = None
             match_result_recorded = update_battle_lifecycle_state(
                 frame,
                 wb_state,
@@ -675,10 +858,11 @@ def run_advisor_loop(
                 reader.session is not None
                 and not once
                 and (
-                    (not reader.root_address and not reader.me_mpo_address and not reader.battle_view_server_data_address)
+                    force_rescan
+                    or (not reader.root_address and not reader.me_mpo_address and not reader.battle_view_server_data_address)
                     or is_ended_frame
                 )
-                and (now - last_scan_try >= 3.0)
+                and (force_rescan or (now - last_scan_try >= 3.0))
             ):
                 last_scan_try = now
                 if reader.discover_battle_roots(max_scan_mb=256, timeout_sec=1.5):
@@ -747,12 +931,9 @@ def run_advisor_loop(
                                 opp_class=opp_class,
                                 opp_revealed=opp_rev,
                             )
-                            try:
-                                desc_raw = game.describe_action(decision.recommended_action)
-                                action_desc = json.loads(desc_raw) if isinstance(desc_raw, str) else None
-                            except Exception:
-                                action_desc = None
+                            action_desc = _describe_action_safe(game, decision.recommended_action)
                             last_spec_sig = spec_json
+                            last_game = game
                             last_decision = decision
                             last_action_desc = action_desc
                         except Exception as exc:  # pragma: no cover - 实机异常容错
@@ -764,15 +945,23 @@ def run_advisor_loop(
                 )
                 if actuator.is_enabled and not headless:
                     if snap.desync_need_cancel:
-                        actuator.mouse.right_click_cancel()
+                        actuator.dispatch_right_click_cancel()
                     elif decision is not None and snap.phase in ("mulligan", "main") and not snap.is_animating:
-                        actuator.execute_single_action_closed_loop(
-                            decision.recommended_action,
-                            snap,
-                            _poll_latest_snap,
-                            lifecycle=snap.phase,
-                            action_desc=action_desc,
-                        )
+                        ranked_candidates = build_ranked_candidates(decision, snap.phase)
+                        chosen_aid = actuator.select_non_blacklisted_action(snap.turn, ranked_candidates)
+                        if chosen_aid is not None:
+                            chosen_desc = (
+                                action_desc
+                                if chosen_aid == decision.recommended_action
+                                else _describe_action_safe(last_game, chosen_aid)
+                            )
+                            actuator.execute_single_action_closed_loop(
+                                chosen_aid,
+                                snap,
+                                _poll_latest_snap,
+                                lifecycle=snap.phase,
+                                action_desc=chosen_desc,
+                            )
 
             overlay.render(state)
             if once:
@@ -786,6 +975,8 @@ def run_advisor_loop(
         overlay.close()
         server.shutdown()
         server.server_close()
+        if instance_mutex is not None:
+            instance_mutex.release()
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -514,6 +514,14 @@ class ZeroOcrLobbyDriver:
             return LobbyActionResult(False, "read_failure", f"开始匹配前读盘失败（{err}）")
 
         scr = _screen_name(st)
+        if scr in ("matching", "queueing", "battle", "mulligan"):
+            return LobbyActionResult(
+                True,
+                "noop",
+                f"当前已处于 {scr} 状态，无需重复点击开始匹配",
+                state_before=st,
+                state_after=st,
+            )
         if scr == "missions":
             res = self._click_and_verify(
                 self.coords.mission_close_button(),
@@ -629,4 +637,244 @@ class ZeroOcrLobbyDriver:
                 queue_mode=decision.queue_mode or "unlimited_ranked",
                 scheduler=scheduler,
             )
+        if act == "daily_free_pack":
+            return self.claim_daily_free_pack(scheduler=scheduler)
+        if act == "battle_pass_claim":
+            return self.claim_battle_pass_rewards(scheduler=scheduler)
+        if act == "park_claim":
+            return self.claim_park_rewards(scheduler=scheduler)
+        if act == "reconnect":
+            return self.attempt_right_half_reconnect(scheduler=scheduler)
         return LobbyActionResult(False, "noop", f"未知调度动作: {act}")
+
+    # ------------------------------------------------------------------
+    # Wave 2 扩展：有界自循环 / And 双确认安全阀 / 右半区重连 / 日常福利 / 非主职业防污染卡组选择
+    # ------------------------------------------------------------------
+
+    def click_with_and_double_confirm(
+        self,
+        target: tuple[int, int],
+        memory_verify_fn: Callable[[Any, Any], bool],
+        secondary_verify_fn: Callable[[Any, Any], bool],
+        *,
+        step_name_cn: str,
+        scheduler: MissionScheduler | None = None,
+    ) -> LobbyActionResult:
+        """And 双确认安全阀：必须同时满足内存状态推进 AND 第二确认条件（如局部视觉帧差/二次字段）才放行。"""
+        return self._click_and_verify(
+            target,
+            lambda before, after: bool(memory_verify_fn(before, after)) and bool(secondary_verify_fn(before, after)),
+            step_name_cn=f"[双确认]{step_name_cn}",
+            scheduler=scheduler,
+        )
+
+    def attempt_right_half_reconnect(
+        self,
+        *,
+        scheduler: MissionScheduler | None = None,
+        max_attempts: int = 2,
+    ) -> LobbyActionResult:
+        """断线重连安全恢复：仅点击右半区确认坐标（规避左半区放弃/取消键），核验退出断线态。"""
+        t0 = self._clock()
+        attempts = max(1, min(4, int(max_attempts)))
+        for idx in range(attempts):
+            if self.is_emergency_stopped():
+                return LobbyActionResult(False, "emergency_stopped", "重连前检测到 F12 急停", elapsed_ms=(self._clock() - t0) * 1000.0)
+            st_before, err = self._read_state()
+            if st_before is None:
+                return LobbyActionResult(False, "read_failure", f"重连读盘失败: {err}", elapsed_ms=(self._clock() - t0) * 1000.0)
+            if _screen_name(st_before) not in _DISCONNECT_SCREENS and not bool(_get_field(st_before, "disconnected", default=False)):
+                return LobbyActionResult(True, "ok", "客户端已恢复在线连接", state_before=st_before, state_after=st_before, elapsed_ms=(self._clock() - t0) * 1000.0)
+            pt = self.coords.reconnect_confirm_button()
+            # 硬约束：重连确认点必须位于有效 16:9 画面右半区，防止误点左侧取消/退赛
+            if pt[0] <= self.coords.origin_x + self.coords.active_w * 0.5:
+                return LobbyActionResult(False, "state_not_advanced", f"重连确认点 x={pt[0]} 未落于右半区，已拒绝点击", state_before=st_before)
+            mv = self.mouse.click(pt)
+            if not mv.completed:
+                return LobbyActionResult(False, "mouse_aborted", f"重连点击中断 ({mv.reason})", state_before=st_before)
+            deadline = self._clock() + self.verify_timeout_sec
+            while self._clock() < deadline:
+                if self.is_emergency_stopped():
+                    if scheduler is not None:
+                        scheduler.record_emergency_stop()
+                    return LobbyActionResult(
+                        False,
+                        "emergency_stopped",
+                        "重连核验期间触发 F12 急停，已立即中止",
+                        state_before=st_before,
+                        elapsed_ms=(self._clock() - t0) * 1000.0,
+                    )
+                st_after, _ = self._read_state()
+                if st_after is not None:
+                    unsafe_after = self._detect_unsafe(st_after)
+                    if unsafe_after is not None and unsafe_after[0] != "disconnected":
+                        return self._abort_unsafe(
+                            unsafe_after[0],
+                            unsafe_after[1],
+                            state_before=st_before,
+                            state_after=st_after,
+                            scheduler=scheduler,
+                            t0=t0,
+                        )
+                    if unsafe_after is None:
+                        return LobbyActionResult(
+                            True,
+                            "ok",
+                            f"第 {idx + 1} 次右半区重连确认成功，客户端已恢复",
+                            state_before=st_before,
+                            state_after=st_after,
+                            elapsed_ms=(self._clock() - t0) * 1000.0,
+                        )
+                self._sleep(self.poll_interval_sec)
+        if scheduler is not None:
+            scheduler.record_disconnect("右半区重连多次重试仍未恢复")
+        return LobbyActionResult(False, "disconnected", "右半区重连多次重试后仍处于断线状态", elapsed_ms=(self._clock() - t0) * 1000.0)
+
+    def _claim_daily_reward(
+        self,
+        *,
+        flag_key: str,
+        target: tuple[int, int],
+        step_name_cn: str,
+        noop_msg_cn: str,
+        scheduler: MissionScheduler | None = None,
+    ) -> LobbyActionResult:
+        st, err = self._read_state()
+        if st is None:
+            if scheduler is not None:
+                scheduler.record_read_failure(err or "读盘失败")
+            return LobbyActionResult(False, "read_failure", f"{step_name_cn}前读盘失败（{err}）")
+        if bool(_get_field(st, flag_key, default=False)):
+            return LobbyActionResult(True, "noop", noop_msg_cn, state_before=st, state_after=st)
+        return self._click_and_verify(
+            target,
+            lambda b, a: (
+                (not bool(_get_field(b, flag_key, default=False)))
+                and (bool(_get_field(a, flag_key, default=False)) or _screen_name(a) != _screen_name(b))
+            ),
+            step_name_cn=step_name_cn,
+            scheduler=scheduler,
+        )
+
+    def claim_daily_free_pack(self, *, scheduler: MissionScheduler | None = None) -> LobbyActionResult:
+        """领取每日免费卡包并核验 False -> True 状态跃迁（已领状态直接返回 noop）。"""
+        return self._claim_daily_reward(
+            flag_key="free_pack_claimed",
+            target=self.coords.daily_free_pack_button(),
+            step_name_cn="领取每日免费卡包",
+            noop_msg_cn="今日免费卡包已领取，无需重复点击",
+            scheduler=scheduler,
+        )
+
+    def claim_battle_pass_rewards(self, *, scheduler: MissionScheduler | None = None) -> LobbyActionResult:
+        """一键领取通行证已达成奖励并核验 False -> True 状态跃迁（已领状态直接返回 noop）。"""
+        return self._claim_daily_reward(
+            flag_key="battle_pass_claimed",
+            target=self.coords.battle_pass_claim_button(),
+            step_name_cn="一键领取通行证奖励",
+            noop_msg_cn="通行证当前奖励已领取，无需重复点击",
+            scheduler=scheduler,
+        )
+
+    def claim_park_rewards(self, *, scheduler: MissionScheduler | None = None) -> LobbyActionResult:
+        """领取广场/乐园每日宝箱奖励并核验 False -> True 状态跃迁（已领状态直接返回 noop）。"""
+        return self._claim_daily_reward(
+            flag_key="park_claimed",
+            target=self.coords.park_chest_button(),
+            step_name_cn="领取乐园每日宝箱",
+            noop_msg_cn="乐园每日宝箱已领取，无需重复点击",
+            scheduler=scheduler,
+        )
+
+    def run_bounded_self_loop(
+        self,
+        step_fn: Callable[[Any], AutopilotDecision | None],
+        *,
+        max_steps: int = 12,
+        max_stagnant_steps: int = 2,
+        scheduler: MissionScheduler | None = None,
+    ) -> dict[str, Any]:
+        """有界大厅自循环：严格限制最大步数与停滞次数，遇 F12 / 未知弹窗 / 连续无推进立即熔断退出。"""
+        cap = max(1, min(64, int(max_steps)))
+        stag_cap = max(1, int(max_stagnant_steps))
+        stagnant = 0
+        history: list[dict[str, Any]] = []
+        last_status = "noop"
+
+        for step_idx in range(cap):
+            if self.is_emergency_stopped():
+                last_status = "emergency_stopped"
+                break
+            st, err = self._read_state()
+            if st is None:
+                last_status = "read_failure"
+                history.append({"step": step_idx, "status": last_status, "message": err or ""})
+                break
+            unsafe = self._detect_unsafe(st)
+            if unsafe is not None:
+                if unsafe[0] == "disconnected":
+                    rec = self.attempt_right_half_reconnect(scheduler=scheduler)
+                    history.append({"step": step_idx, "action": "reconnect", "ok": rec.ok, "status": rec.status, "message": rec.message_cn})
+                    if not rec.ok:
+                        last_status = rec.status
+                        break
+                    continue
+                last_status = unsafe[0]
+                history.append({"step": step_idx, "status": last_status, "message": unsafe[1]})
+                break
+
+            decision = step_fn(st)
+            if decision is None or decision.action in ("stop_done", "stop_paused", "wait_manual"):
+                last_status = decision.action if decision is not None else "done"
+                break
+
+            res = self.execute_decision(decision, scheduler=scheduler)
+            last_status = res.status
+            history.append(
+                {
+                    "step": step_idx,
+                    "action": decision.action,
+                    "ok": res.ok,
+                    "status": res.status,
+                    "message": res.message_cn,
+                }
+            )
+            if not res.ok:
+                if res.status in ("emergency_stopped", "unknown_popup", "disconnected", "read_failure"):
+                    break
+                stagnant += 1
+                if stagnant >= stag_cap:
+                    last_status = "stagnation_aborted"
+                    break
+            else:
+                stagnant = 0
+
+        return {
+            "steps_executed": len(history),
+            "max_steps": cap,
+            "final_status": last_status,
+            "history": history,
+        }
+
+
+def select_non_main_class_task_deck(
+    decks: list[dict[str, Any]],
+    *,
+    required_class_id: int | None,
+    main_class_ids: set[int] | frozenset[int] = frozenset(),
+) -> dict[str, Any] | None:
+    """非主职业防污染任务卡组选择器：优先选择匹配任务职业且不在主力冲分职业集合中的专用任务卡组。"""
+    if not decks:
+        return None
+    if required_class_id is not None:
+        matched = [d for d in decks if int(d.get("class_id", 0)) == int(required_class_id)]
+        if matched:
+            non_ranked = [d for d in matched if not bool(d.get("is_main_ranked", False))]
+            return non_ranked[0] if non_ranked else matched[0]
+        return None
+    # 通用任务（如“进行3场对战”）：避开主力冲分职业，防污染主力职业胜率统计
+    non_main = [
+        d for d in decks
+        if int(d.get("class_id", 0)) not in main_class_ids and not bool(d.get("is_main_ranked", False))
+    ]
+    return non_main[0] if non_main else decks[0]

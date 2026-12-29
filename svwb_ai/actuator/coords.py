@@ -19,8 +19,35 @@ _OVERRIDE_META_KEYS = frozenset({"version", "description", "resolution"})
 
 KNOWN_COORD_OVERRIDE_KEYS: frozenset[str] = frozenset(
     {
+        # 战斗全量可覆盖键（含单步、槽位与融合/进化/Steam 详情关窗）
+        *(f"hand_slot_{i}" for i in range(9)),
+        *(f"ally_board_slot_{i}" for i in range(5)),
+        *(f"opp_board_slot_{i}" for i in range(5)),
+        *(f"mulligan_slot_{i}" for i in range(4)),
+        *(f"mode_button_{i}" for i in range(3)),
+        *(f"choice_slot_{i}" for i in range(6)),
+        *(f"graveyard_slot_{i}" for i in range(8)),
+        "board_play_drop_zone",
+        "opp_leader",
+        "ally_leader",
+        "fusion_button",
+        "fusion_confirm_button",
+        "fusion_cancel_button",
+        "evolve_orb",
+        "super_evolve_orb",
+        "extra_pp_orb",
+        "end_turn_button",
+        "mulligan_confirm_button",
+        "graveyard_prev_page",
+        "graveyard_next_page",
+        "steam_right_panel_close",
+        # 结算 / 大厅 / 每日任务 / 日常福利 / 断线重连
         "rematch_button",
         "reward_skip_point",
+        "reconnect_confirm_button",
+        "daily_free_pack_button",
+        "battle_pass_claim_button",
+        "park_chest_button",
         "lobby_home_button",
         "lobby_missions_button",
         "lobby_battle_button",
@@ -43,6 +70,15 @@ KNOWN_COORD_OVERRIDE_KEYS: frozenset[str] = frozenset(
         "chest_reward_confirm_button",
     }
 )
+
+# 国服高清 / 国际服 Steam / MuMu 12 安卓双端差异预设（均为 16:9 归一化比例）
+CLIENT_COORD_PROFILES: dict[str, dict[str, tuple[float, float]]] = {
+    "cn_mumu": {},
+    "mumu_android": {},
+    "steam_intl": {
+        "steam_right_panel_close": (80.0 / 1920.0, 520.0 / 1080.0),
+    },
+}
 
 
 def _validate_override_mapping(
@@ -126,6 +162,7 @@ class BoardCoordMapper:
         compare=False,
         hash=False,
     )
+    client_profile: str = "cn_mumu"
 
     @classmethod
     def from_client_rect(
@@ -136,6 +173,7 @@ class BoardCoordMapper:
         height: int,
         *,
         overrides: Mapping[str, Any] | None = None,
+        client_profile: str = "cn_mumu",
     ) -> BoardCoordMapper:
         """根据窗口客户区坐标与尺寸，自动扣除左右或上下黑边并锚定 16:9 有效区。"""
         w = max(16, int(width))
@@ -159,6 +197,12 @@ class BoardCoordMapper:
             origin_x = float(left)
             origin_y = float(top)
 
+        prof = str(client_profile or "cn_mumu").strip().lower()
+        merged_ov: dict[str, tuple[float, float]] = dict(CLIENT_COORD_PROFILES.get(prof, {}))
+        validated = _validate_override_mapping(overrides)
+        if validated:
+            merged_ov.update(validated)
+
         return cls(
             client_left=int(left),
             client_top=int(top),
@@ -168,7 +212,8 @@ class BoardCoordMapper:
             origin_y=origin_y,
             active_w=active_w,
             active_h=active_h,
-            overrides=_validate_override_mapping(overrides),
+            overrides=merged_ov or None,
+            client_profile=prof,
         )
 
     @classmethod
@@ -177,18 +222,38 @@ class BoardCoordMapper:
         hwnd: int,
         *,
         overrides: Mapping[str, Any] | None = None,
+        client_profile: str = "cn_mumu",
     ) -> BoardCoordMapper:
-        """通过 Win32 GetClientRect + ClientToScreen 获取真实窗口客户区坐标。"""
-        user32 = ctypes.windll.user32
+        """通过 Win32 GetClientRect + ClientToScreen 获取真实窗口客户区坐标（自动拒绝最小化或过小辅窗）。"""
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsIconic.argtypes = (wt.HWND,)
+        user32.IsIconic.restype = wt.BOOL
+        user32.GetClientRect.argtypes = (wt.HWND, ctypes.POINTER(wt.RECT))
+        user32.GetClientRect.restype = wt.BOOL
+        user32.ClientToScreen.argtypes = (wt.HWND, ctypes.POINTER(wt.POINT))
+        user32.ClientToScreen.restype = wt.BOOL
+
+        h = wt.HWND(int(hwnd))
+        if user32.IsIconic(h):
+            raise OSError(f"目标窗口已最小化，保留原坐标: hwnd={hwnd}")
         rect = wt.RECT()
-        if not user32.GetClientRect(wt.HWND(hwnd), ctypes.byref(rect)):
+        if not user32.GetClientRect(h, ctypes.byref(rect)):
             raise OSError(f"GetClientRect 失败: hwnd={hwnd}")
+        raw_w = int(rect.right - rect.left)
+        raw_h = int(rect.bottom - rect.top)
+        if raw_w < 64 or raw_h < 36:
+            raise OSError(f"目标窗口客户区过小 ({raw_w}x{raw_h})，拒绝覆盖坐标: hwnd={hwnd}")
         pt = wt.POINT(rect.left, rect.top)
-        if not user32.ClientToScreen(wt.HWND(hwnd), ctypes.byref(pt)):
+        if not user32.ClientToScreen(h, ctypes.byref(pt)):
             raise OSError(f"ClientToScreen 失败: hwnd={hwnd}")
-        width = max(16, int(rect.right - rect.left))
-        height = max(9, int(rect.bottom - rect.top))
-        return cls.from_client_rect(int(pt.x), int(pt.y), width, height, overrides=overrides)
+        return cls.from_client_rect(
+            int(pt.x),
+            int(pt.y),
+            raw_w,
+            raw_h,
+            overrides=overrides,
+            client_profile=client_profile,
+        )
 
     def with_overrides(self, overrides: Mapping[str, Any] | None) -> BoardCoordMapper:
         """返回挂载了新坐标覆盖映射的副本（不修改原实例）。"""
@@ -217,56 +282,69 @@ class BoardCoordMapper:
         return sx, sy
 
     def hand_slot(self, index: int, total_hand: int) -> tuple[int, int]:
-        """1～9 张扇形手牌动态居中坐标（严格单调递增）。"""
+        """1～9 张扇形手牌动态居中坐标（严格单调递增，支持单槽覆盖）。"""
         n = max(1, min(9, int(total_hand)))
         idx = max(0, min(n - 1, int(index)))
+        key = f"hand_slot_{idx}"
+        if self.overrides and key in self.overrides:
+            return self._rel_override(key, 0.50, 0.895)
         if n == 1:
-            return self.rel_to_screen(0.50, 0.895)
+            return self.rel_to_screen(981.0 / 1920.0, 0.895)
         step = min(0.072, 0.48 / float(n - 1))
         offset = float(idx) - float(n - 1) * 0.5
-        rx = 0.50 + offset * step
+        rx = (981.0 / 1920.0) + offset * step
         ry = 0.892 + min(0.025, 0.0012 * (offset * offset))
         return self.rel_to_screen(rx, ry)
 
     def _board_slot(self, index: int, total_units: int, ry: float) -> tuple[int, int]:
         n = max(1, min(5, int(total_units)))
         idx = max(0, min(n - 1, int(index)))
-        step = 0.095
-        offset = float(idx) - float(n - 1) * 0.5
-        rx = 0.50 + offset * step
+        # 实测 1920x1080 严格公式：x(N, i) = 959 + trunc(227 * (2*i + 1 - N) / 2)
+        x_1080 = 959.0 + float(math.trunc(227.0 * float(2 * idx + 1 - n) / 2.0))
+        rx = x_1080 / 1920.0
         return self.rel_to_screen(rx, ry)
 
     def ally_board_slot(self, index: int, total_units: int = 5) -> tuple[int, int]:
-        """我方场上 1～5 格动态居中随从/护符槽位坐标。"""
-        return self._board_slot(index, total_units, ry=0.575)
+        """我方场上 1～5 格动态居中随从/护符槽位坐标（1080p 实测 y=675，支持单槽覆盖）。"""
+        n = max(1, min(5, int(total_units)))
+        idx = max(0, min(n - 1, int(index)))
+        key = f"ally_board_slot_{idx}"
+        if self.overrides and key in self.overrides:
+            return self._rel_override(key, 959.0 / 1920.0, 675.0 / 1080.0)
+        return self._board_slot(idx, n, ry=675.0 / 1080.0)
 
     def opp_board_slot(self, index: int, total_units: int = 5) -> tuple[int, int]:
-        """敌方场上 1～5 格动态居中随从/护符槽位坐标。"""
-        return self._board_slot(index, total_units, ry=0.365)
+        """敌方场上 1～5 格动态居中随从/护符槽位坐标（支持单槽覆盖）。"""
+        n = max(1, min(5, int(total_units)))
+        idx = max(0, min(n - 1, int(index)))
+        key = f"opp_board_slot_{idx}"
+        if self.overrides and key in self.overrides:
+            return self._rel_override(key, 959.0 / 1920.0, 0.365)
+        return self._board_slot(idx, n, ry=0.365)
 
     def board_play_drop_zone(self) -> tuple[int, int]:
         """拖拽打出随从/法术/护符的战场中心释放区。"""
-        return self.rel_to_screen(0.50, 0.560)
+        return self._rel_override("board_play_drop_zone", 0.50, 0.560)
 
     def opp_leader(self) -> tuple[int, int]:
-        """敌方主战者头像攻击/目标坐标。"""
-        return self.rel_to_screen(0.50, 0.165)
+        """敌方主战者头像攻击/目标坐标（1080p 实测 (969, 96)）。"""
+        return self._rel_override("opp_leader", 969.0 / 1920.0, 96.0 / 1080.0)
 
     def ally_leader(self) -> tuple[int, int]:
         """我方主战者头像目标坐标。"""
-        return self.rel_to_screen(0.50, 0.775)
+        return self._rel_override("ally_leader", 0.50, 0.775)
 
     def fusion_button(self) -> tuple[int, int]:
         """卡牌详情面板左侧「融合」启动按钮坐标。"""
-        return self.rel_to_screen(0.215, 0.615)
+        return self._rel_override("fusion_button", 0.215, 0.615)
 
     def fusion_confirm_button(self) -> tuple[int, int]:
-        """融合/选牌确认按钮坐标。"""
-        return self.rel_to_screen(0.840, 0.720)
+        """融合/选牌确认按钮坐标（1080p 实测 (1150, 838)）。"""
+        return self._rel_override("fusion_confirm_button", 1150.0 / 1920.0, 838.0 / 1080.0)
 
     def fusion_cancel_button(self) -> tuple[int, int]:
         """融合/模式弹窗取消按钮坐标。"""
-        return self.rel_to_screen(0.160, 0.720)
+        return self._rel_override("fusion_cancel_button", 0.160, 0.720)
 
     def fusion_step_buttons(self) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
         """融合三步核心按钮坐标：(发起融合, 选择素材中心区, 确认融合)。"""
@@ -280,34 +358,38 @@ class BoardCoordMapper:
         """激奏/结晶/增效/融合模式弹窗选项按钮（最多 3 档）。"""
         slot = max(0, min(2, int(mode_slot)))
         rx_positions = (0.38, 0.50, 0.62)
-        return self.rel_to_screen(rx_positions[slot], 0.640)
+        return self._rel_override(f"mode_button_{slot}", rx_positions[slot], 0.640)
 
     def evolve_orb(self) -> tuple[int, int]:
-        """普通进化（EP）能量球坐标。"""
-        return self.rel_to_screen(0.305, 0.725)
+        """普通进化（EP）能量球坐标（1080p 实测 (839, 775)）。"""
+        return self._rel_override("evolve_orb", 839.0 / 1920.0, 775.0 / 1080.0)
 
     def super_evolve_orb(self) -> tuple[int, int]:
-        """超进化（SEP）能量球坐标。"""
-        return self.rel_to_screen(0.250, 0.725)
+        """超进化（SEP）能量球坐标（1080p 实测 (1075, 775)）。"""
+        return self._rel_override("super_evolve_orb", 1075.0 / 1920.0, 775.0 / 1080.0)
 
     def extra_pp_orb(self) -> tuple[int, int]:
         """后手「+1 额外能量点」按钮坐标。"""
-        return self.rel_to_screen(0.805, 0.785)
+        return self._rel_override("extra_pp_orb", 0.805, 0.785)
 
     def end_turn_button(self) -> tuple[int, int]:
-        """右侧「回合结束」按钮坐标。"""
-        return self.rel_to_screen(0.875, 0.485)
+        """右侧「回合结束」按钮坐标（1080p 实测 (1743, 509)）。"""
+        return self._rel_override("end_turn_button", 1743.0 / 1920.0, 509.0 / 1080.0)
+
+    def steam_right_panel_close(self) -> tuple[int, int]:
+        """国际服 Steam 客户端关闭右侧卡牌详情浮层的安全空白边缘点（1080p 默认 (80, 520)，零重叠所有槽位）。"""
+        return self._rel_override("steam_right_panel_close", 80.0 / 1920.0, 520.0 / 1080.0)
 
     def mulligan_slot(self, index: int, total_cards: int = 4) -> tuple[int, int]:
         """开局换牌阶段第 index 张手牌坐标。"""
         n = max(1, min(4, int(total_cards)))
         idx = max(0, min(n - 1, int(index)))
         offset = float(idx) - float(n - 1) * 0.5
-        return self.rel_to_screen(0.50 + offset * 0.12, 0.460)
+        return self._rel_override(f"mulligan_slot_{idx}", 0.50 + offset * 0.12, 0.460)
 
     def mulligan_confirm_button(self) -> tuple[int, int]:
         """开局换牌确认按钮坐标。"""
-        return self.rel_to_screen(0.840, 0.740)
+        return self._rel_override("mulligan_confirm_button", 0.840, 0.740)
 
     def choice_slot(self, index: int, total_choices: int = 3) -> tuple[int, int]:
         """抉择/目标选择弹窗选项坐标。"""
@@ -315,13 +397,13 @@ class BoardCoordMapper:
         idx = max(0, min(n - 1, int(index)))
         step = min(0.14, 0.60 / max(1, n - 1)) if n > 1 else 0.0
         offset = float(idx) - float(n - 1) * 0.5
-        return self.rel_to_screen(0.50 + offset * step, 0.485)
+        return self._rel_override(f"choice_slot_{idx}", 0.50 + offset * step, 0.485)
 
     def graveyard_prev_page(self) -> tuple[int, int]:
-        return self.rel_to_screen(0.200, 0.500)
+        return self._rel_override("graveyard_prev_page", 0.200, 0.500)
 
     def graveyard_next_page(self) -> tuple[int, int]:
-        return self.rel_to_screen(0.800, 0.500)
+        return self._rel_override("graveyard_next_page", 0.800, 0.500)
 
     def graveyard_slot(self, index: int, total_slots: int = 8) -> tuple[int, int]:
         n = max(1, min(8, int(total_slots)))
@@ -330,7 +412,7 @@ class BoardCoordMapper:
         col = idx % 4
         rx = 0.32 + col * 0.12
         ry = 0.38 + row * 0.24
-        return self.rel_to_screen(rx, ry)
+        return self._rel_override(f"graveyard_slot_{idx}", rx, ry)
 
     def rematch_button(self) -> tuple[int, int]:
         """标准结算界面「再来一局 / 继续」按钮坐标。"""
@@ -349,8 +431,24 @@ class BoardCoordMapper:
         return self._rel_override("lobby_home_button", 0.065, 0.120)
 
     def lobby_missions_button(self) -> tuple[int, int]:
-        """大厅左侧「任务」入口按钮坐标。"""
-        return self._rel_override("lobby_missions_button", 0.065, 0.250)
+        """大厅「任务」入口按钮坐标（1080p 实测 (1822, 408)）。"""
+        return self._rel_override("lobby_missions_button", 1822.0 / 1920.0, 408.0 / 1080.0)
+
+    def reconnect_confirm_button(self) -> tuple[int, int]:
+        """断线重连弹窗右半区确认按钮坐标。"""
+        return self._rel_override("reconnect_confirm_button", 0.650, 0.650)
+
+    def daily_free_pack_button(self) -> tuple[int, int]:
+        """每日免费卡包领取按钮坐标。"""
+        return self._rel_override("daily_free_pack_button", 0.160, 0.840)
+
+    def battle_pass_claim_button(self) -> tuple[int, int]:
+        """通行证一键领奖按钮坐标。"""
+        return self._rel_override("battle_pass_claim_button", 0.820, 0.840)
+
+    def park_chest_button(self) -> tuple[int, int]:
+        """广场/乐园每日宝箱交互按钮坐标。"""
+        return self._rel_override("park_chest_button", 0.860, 0.220)
 
     def lobby_battle_button(self) -> tuple[int, int]:
         """大厅右下角「对战 / Arena」入口按钮坐标。"""

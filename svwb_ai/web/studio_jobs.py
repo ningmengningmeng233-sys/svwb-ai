@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover
 
 from svwb_ai.arena.drill import run_offline_fault_drill
 from svwb_ai.arena.transport import redact_secrets
+from svwb_ai.utils.win_guards import WinJobGuard
 from svwb_ai.web.studio_data import StudioDataStore, read_jsonl_safe
 from svwb_ai.web.studio_types import (
     AirenaPreflightResult,
@@ -242,6 +243,7 @@ class StudioJobManager:
         self._active_job: _ManagedJob | None = None
         self._active_proc: subprocess.Popen[str] | None = None
         self._starting_job: bool = False
+        self._job_guard: WinJobGuard | None = WinJobGuard()
 
     def _redact(self, text: str, *extra_secrets: str) -> str:
         cleaned = redact_secrets(str(text or ""))
@@ -641,6 +643,11 @@ class StudioJobManager:
                 errors="replace",
                 bufsize=1,
             )
+            try:
+                if self._job_guard is not None:
+                    self._job_guard.assign_process(proc)
+            except Exception:
+                pass
         except Exception:
             with self._lock:
                 self._starting_job = False
@@ -785,8 +792,9 @@ class StudioJobManager:
         }
 
     def shutdown(self, timeout_s: float = 3.0) -> None:
-        """服务关闭 / 进程退出时同步回收活动子进程，严防排位或房间任务孤儿残留。"""
+        """服务关闭 / 进程退出时同步回收活动子进程并释放 Win32 JobObject，严防孤儿残留。"""
         proc: subprocess.Popen[str] | None = None
+        job_guard: WinJobGuard | None = None
         with self._lock:
             if self._active_proc is not None and self._active_proc.poll() is None:
                 proc = self._active_proc
@@ -794,11 +802,19 @@ class StudioJobManager:
                     self._active_job.stop_requested = True
                     self._active_job.status = "stopping"
             self._memory_api_key = ""
+            job_guard = self._job_guard
+            self._job_guard = None
 
-        if proc is None:
-            return
         try:
-            proc.terminate()
-            self._escalate_kill_proc(proc, timeout_s=timeout_s)
-        except OSError:
-            pass
+            if proc is not None:
+                try:
+                    proc.terminate()
+                    self._escalate_kill_proc(proc, timeout_s=timeout_s)
+                except OSError:
+                    pass
+        finally:
+            if job_guard is not None:
+                try:
+                    job_guard.close()
+                except Exception:
+                    pass

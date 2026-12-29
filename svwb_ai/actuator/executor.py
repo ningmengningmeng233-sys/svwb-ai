@@ -40,8 +40,14 @@ class ActuatorConfig:
     max_losses: int = 3
     skip_reward_overlay: bool = False
     desync_timeout_sec: float = 2.5
+    evolve_credit_timeout_sec: float = 4.5
+    fusion_confirm_delay_sec: float = 0.8
+    end_turn_max_retries: int = 3
+    action_blacklist_threshold: int = 2
     poll_interval_sec: float = 0.08
     user_yield_pause_sec: float = 3.0
+    client_profile: str = "cn_mumu"
+    background_mode_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +137,10 @@ class ActuatorController:
         self.games_played: int = 0
         self.losses_streak: int = 0
         self.total_losses: int = 0
+        self._blacklist_turn: int | None = None
+        self._turn_action_failures: dict[int, int] = {}
+        self._pending_evolve_credit: dict[str, Any] | None = None
+        self.background_controller: Any = None
 
     @classmethod
     def for_test(
@@ -168,16 +178,27 @@ class ActuatorController:
     def is_enabled(self) -> bool:
         return self._is_enabled
 
+    def _restore_background_if_active(self, reason: str) -> None:
+        if self.background_controller is not None:
+            try:
+                self.background_controller.restore(reason)
+            except Exception:
+                pass
+
     def on_emergency_stop(self) -> None:
-        """F12 全局急停回调：<50ms 内强制退回只读参谋模式。"""
+        """F12 全局急停回调：<50ms 内强制退回只读参谋模式并立刻恢复后台透明窗口。"""
         self._is_enabled = False
         self.config.enabled = False
+        self._pending_evolve_credit = None
         self.lock_reason = "已触发 F12 紧急急停，退回只读参谋模式"
+        self._restore_background_if_active("F12 急停强制恢复窗口")
 
     def disable(self, reason: str = "用户手动关闭") -> None:
         self._is_enabled = False
         self.config.enabled = False
+        self._pending_evolve_credit = None
         self.lock_reason = reason
+        self._restore_background_if_active(reason)
 
     def update_config(
         self,
@@ -263,11 +284,58 @@ class ActuatorController:
             return False
         return True
 
+    def _dispatch_click(self, screen_xy: tuple[int, int]) -> MouseMoveResult:
+        """统一点击路由：安全后台模式激活时将屏幕坐标换算为客户区坐标经 PostMessage 投递，否则走拟人键鼠。"""
+        bg = self.background_controller
+        if bg is not None and bool(getattr(bg, "is_active", False)):
+            if self.mouse.is_emergency_stopped():
+                return MouseMoveResult(False, "emergency_stop", 0.0)
+            if self.mouse.is_paused:
+                return MouseMoveResult(False, "paused", 0.0)
+            cx = int(screen_xy[0]) - int(self.coords.client_left)
+            cy = int(screen_xy[1]) - int(self.coords.client_top)
+            ok = bool(bg.post_click(cx, cy))
+            return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        return self.mouse.click(screen_xy)
+
+    def _dispatch_drag(
+        self,
+        start_xy: tuple[int, int],
+        end_xy: tuple[int, int],
+    ) -> MouseMoveResult:
+        """统一拖拽路由：安全后台模式激活时换算为客户区坐标经 PostMessage 投递，否则走拟人贝塞尔拖拽。"""
+        bg = self.background_controller
+        if bg is not None and bool(getattr(bg, "is_active", False)):
+            if self.mouse.is_emergency_stopped():
+                return MouseMoveResult(False, "emergency_stop", 0.0)
+            if self.mouse.is_paused:
+                return MouseMoveResult(False, "paused", 0.0)
+            cx0 = int(start_xy[0]) - int(self.coords.client_left)
+            cy0 = int(start_xy[1]) - int(self.coords.client_top)
+            cx1 = int(end_xy[0]) - int(self.coords.client_left)
+            cy1 = int(end_xy[1]) - int(self.coords.client_top)
+            ok = bool(bg.post_drag((cx0, cy0), (cx1, cy1)))
+            return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        return self.mouse.drag(start_xy, end_xy)
+
+    def dispatch_right_click_cancel(self) -> MouseMoveResult:
+        """统一右键取消路由：安全后台模式激活时向游戏客户区安全点发送后台右键，严禁抢占用户前台光标。"""
+        bg = self.background_controller
+        if bg is not None and bool(getattr(bg, "is_active", False)):
+            if self.mouse.is_emergency_stopped():
+                return MouseMoveResult(False, "emergency_stop", 0.0)
+            sx, sy = self.coords.steam_right_panel_close()
+            cx = int(sx) - int(self.coords.client_left)
+            cy = int(sy) - int(self.coords.client_top)
+            ok = bool(bg.post_click(cx, cy, button="right"))
+            return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        return self.mouse.right_click_cancel()
+
     def handle_reward_overlay(self) -> bool:
         """若开启了连排跳过常规奖励遮罩，则点击安全跳过区域。"""
         if not self._is_enabled or not self.config.skip_reward_overlay:
             return False
-        mv = self.mouse.click(self.coords.reward_skip_point())
+        mv = self._dispatch_click(self.coords.reward_skip_point())
         return mv.completed
 
     def status_dict(self, ledger: MatchLedger | None = None) -> dict[str, Any]:
@@ -285,7 +353,97 @@ class ActuatorController:
             "is_paused": self.mouse.is_paused,
         }
 
+    def reset_turn_blacklist(self, turn: int) -> None:
+        """进入新回合时清空上回合单动作失败拉黑计数。"""
+        if self._blacklist_turn != int(turn):
+            self._blacklist_turn = int(turn)
+            self._turn_action_failures.clear()
+
+    def record_turn_action_failure(self, turn: int, action_id: int) -> int:
+        """记录同回合单动作失步次数；达到阈值（默认 2 次）自动拉黑该动作。"""
+        self.reset_turn_blacklist(turn)
+        aid = int(action_id)
+        cnt = self._turn_action_failures.get(aid, 0) + 1
+        self._turn_action_failures[aid] = cnt
+        return cnt
+
+    def is_action_blacklisted(self, turn: int, action_id: int) -> bool:
+        if self._blacklist_turn != int(turn):
+            return False
+        return self._turn_action_failures.get(int(action_id), 0) >= max(
+            1, int(self.config.action_blacklist_threshold)
+        )
+
+    def select_non_blacklisted_action(self, turn: int, ranked_actions: list[int]) -> int | None:
+        """从 Top-K 排序候选动作中跳过同回合已拉黑动作，返回首个可用备选动作。"""
+        self.reset_turn_blacklist(turn)
+        for aid in ranked_actions:
+            if not self.is_action_blacklisted(turn, int(aid)):
+                return int(aid)
+        return None
+
+    def close_steam_right_panel(self) -> MouseMoveResult:
+        """国际服 Steam 客户端点击左缘安全空白位关闭右侧卡牌详情浮层。"""
+        return self._dispatch_click(self.coords.steam_right_panel_close())
+
+    def _is_pending_evolve_settled(self, snap: LedgerSnapshot | None, pending: dict[str, Any]) -> bool:
+        if snap is None:
+            return False
+        if snap.turn != int(pending.get("turn", -1)):
+            return True
+        if bool(getattr(snap, "is_animating", False)):
+            return False
+        slot = pending.get("slot")
+        board = ((snap.live_spec_dict or {}).get("me") or {}).get("board") or []
+        if isinstance(slot, int) and 0 <= slot < len(board) and isinstance(board[slot], dict):
+            unit = board[slot]
+            if pending.get("super"):
+                return bool(unit.get("super_evolved") or unit.get("evolved"))
+            return bool(unit.get("evolved") or unit.get("super_evolved"))
+        return True
+
+    def _await_pending_evolve_credit(
+        self,
+        snap_before: LedgerSnapshot,
+        poll_snapshot_fn: Callable[[], Any],
+    ) -> None:
+        """在执行下一次输入前消化遗留进化动画窗口，避免抢在 4.5s 锁输入期间发拖拽。"""
+        pending = self._pending_evolve_credit
+        if not pending:
+            return
+        if snap_before.turn != int(pending.get("turn", -1)) or self._is_pending_evolve_settled(snap_before, pending):
+            self._pending_evolve_credit = None
+            return
+        deadline = float(pending.get("deadline", self._clock()))
+        poll_dt = max(0.01, float(self.config.poll_interval_sec))
+        while self._clock() < deadline:
+            if self.mouse.is_emergency_stopped():
+                self.on_emergency_stop()
+                return
+            polled = poll_snapshot_fn()
+            snap_cur, _ = _extract_lifecycle(polled)
+            if self._is_pending_evolve_settled(snap_cur, pending):
+                break
+            self._sleep(poll_dt)
+        self._pending_evolve_credit = None
+
+    def _has_evolve_credit_reconciled(self, before: LedgerSnapshot, after: LedgerSnapshot, is_super: bool) -> bool:
+        """4.5s 进化动画期间提前核对 EP/SEP 扣减或场上进化标记，避免误判失步重发。"""
+        b_me = (before.live_spec_dict or {}).get("me") or {}
+        a_me = (after.live_spec_dict or {}).get("me") or {}
+        key = "super_evo" if is_super else "evo"
+        if int(a_me.get(key, 0)) < int(b_me.get(key, 0)):
+            return True
+        if bool(a_me.get("evolved_this_turn")) and not bool(b_me.get("evolved_this_turn")):
+            return True
+        return False
+
     def close(self) -> None:
+        if self.background_controller is not None:
+            try:
+                self.background_controller.restore("执行器关闭恢复")
+            except Exception:
+                pass
         self.mouse.stop_hotkey_listener()
 
     def _perform_ui_action(
@@ -307,14 +465,14 @@ class ActuatorController:
         total_opp = max(1, len(opp_board))
 
         if aid == END_TURN:
-            return self.mouse.click(self.coords.end_turn_button())
+            return self._dispatch_click(self.coords.end_turn_button())
 
         if aid == USE_EXTRA_PP:
-            return self.mouse.click(self.coords.extra_pp_orb())
+            return self._dispatch_click(self.coords.extra_pp_orb())
 
         if PLAY_OFFSET <= aid < ATTACK_OFFSET:
             hi = aid - PLAY_OFFSET
-            return self.mouse.drag(
+            return self._dispatch_drag(
                 self.coords.hand_slot(hi, total_hand),
                 self.coords.board_play_drop_zone(),
             )
@@ -329,14 +487,14 @@ class ActuatorController:
                 if ts == 0
                 else self.coords.opp_board_slot(ts - 1, total_opp)
             )
-            return self.mouse.drag(start_pt, end_pt)
+            return self._dispatch_drag(start_pt, end_pt)
 
         if EVOLVE_OFFSET <= aid < CHOICE_OFFSET:
             bi = aid - EVOLVE_OFFSET
-            mv = self.mouse.click(self.coords.evolve_orb())
+            mv = self._dispatch_click(self.coords.evolve_orb())
             if not mv.completed:
                 return mv
-            return self.mouse.click(self.coords.ally_board_slot(bi, total_ally))
+            return self._dispatch_click(self.coords.ally_board_slot(bi, total_ally))
 
         if CHOICE_OFFSET <= aid < GRAVEYARD_PREV_PAGE:
             ci = aid - CHOICE_OFFSET
@@ -344,10 +502,10 @@ class ActuatorController:
                 # 4-bit 换牌掩码：逐一点选要换掉的起手牌，再点确定按钮
                 for slot_idx in range(4):
                     if (ci >> slot_idx) & 1:
-                        mv = self.mouse.click(self.coords.mulligan_slot(slot_idx))
+                        mv = self._dispatch_click(self.coords.mulligan_slot(slot_idx))
                         if not mv.completed:
                             return mv
-                return self.mouse.click(self.coords.mulligan_confirm_button())
+                return self._dispatch_click(self.coords.mulligan_confirm_button())
             # 根据动作语义判断指向目标：场上敌方/我方随从或敌方主战者优先点真实棋盘槽位
             if isinstance(action_desc, dict):
                 tgt = action_desc.get("target") or action_desc
@@ -355,38 +513,51 @@ class ActuatorController:
                 t_side = str(tgt.get("side", "")).lower()
                 t_slot = tgt.get("slot")
                 if t_kind == "leader" or t_side == "opp_leader":
-                    return self.mouse.click(self.coords.opp_leader())
+                    return self._dispatch_click(self.coords.opp_leader())
                 if t_side in ("opp", "enemy", "opponent") and isinstance(t_slot, int):
-                    return self.mouse.click(self.coords.opp_board_slot(t_slot, total_opp))
+                    return self._dispatch_click(self.coords.opp_board_slot(t_slot, total_opp))
                 if t_side in ("me", "ally", "self") and isinstance(t_slot, int):
-                    return self.mouse.click(self.coords.ally_board_slot(t_slot, total_ally))
-            return self.mouse.click(self.coords.choice_slot(ci))
+                    return self._dispatch_click(self.coords.ally_board_slot(t_slot, total_ally))
+            return self._dispatch_click(self.coords.choice_slot(ci))
 
         if aid == GRAVEYARD_PREV_PAGE:
-            return self.mouse.click(self.coords.graveyard_prev_page())
+            return self._dispatch_click(self.coords.graveyard_prev_page())
 
         if aid == GRAVEYARD_NEXT_PAGE:
-            return self.mouse.click(self.coords.graveyard_next_page())
+            return self._dispatch_click(self.coords.graveyard_next_page())
 
         if GRAVEYARD_SLOT_OFFSET <= aid < MODE_PLAY_OFFSET:
             slot = aid - GRAVEYARD_SLOT_OFFSET
-            return self.mouse.click(self.coords.graveyard_slot(slot))
+            return self._dispatch_click(self.coords.graveyard_slot(slot))
 
         if MODE_PLAY_OFFSET <= aid < SUPER_EVOLVE_OFFSET:
             rel = aid - MODE_PLAY_OFFSET
             hi = rel // MAX_SPECIAL_MODES
             mode_slot = rel % MAX_SPECIAL_MODES
-            mv = self.mouse.click(self.coords.hand_slot(hi, total_hand))
+            is_fusion = isinstance(action_desc, dict) and str(action_desc.get("kind", "")).lower() in ("fusion", "fuse")
+            mv = self._dispatch_click(self.coords.hand_slot(hi, total_hand))
             if not mv.completed:
                 return mv
-            return self.mouse.click(self.coords.mode_button(mode_slot))
+            if is_fusion:
+                mv2 = self._dispatch_click(self.coords.fusion_button())
+                if not mv2.completed:
+                    return mv2
+                mat_slot = action_desc.get("material_slot") if isinstance(action_desc, dict) else None
+                if isinstance(mat_slot, int):
+                    mv_m = self._dispatch_click(self.coords.hand_slot(mat_slot, total_hand))
+                    if not mv_m.completed:
+                        return mv_m
+                # 800ms 融合确认防抖：等待融合动画展开后再点击实测确认钮 (1150, 838)
+                self._sleep(max(0.0, float(self.config.fusion_confirm_delay_sec)))
+                return self._dispatch_click(self.coords.fusion_confirm_button())
+            return self._dispatch_click(self.coords.mode_button(mode_slot))
 
         if SUPER_EVOLVE_OFFSET <= aid < USE_EXTRA_PP:
             bi = aid - SUPER_EVOLVE_OFFSET
-            mv = self.mouse.click(self.coords.super_evolve_orb())
+            mv = self._dispatch_click(self.coords.super_evolve_orb())
             if not mv.completed:
                 return mv
-            return self.mouse.click(self.coords.ally_board_slot(bi, total_ally))
+            return self._dispatch_click(self.coords.ally_board_slot(bi, total_ally))
 
         return MouseMoveResult(False, "unsupported_action", 0.0)
 
@@ -428,6 +599,16 @@ class ActuatorController:
                 elapsed_ms=(self._clock() - t0) * 1000.0,
             )
 
+        if self._pending_evolve_credit is not None:
+            self._await_pending_evolve_credit(snap_before, poll_snapshot_fn)
+            if not self._is_enabled:
+                return ExecutionResult(
+                    status="emergency_stopped",
+                    action_id=int(action_id),
+                    message_cn=self.lock_reason or "进化动画等待期间触发急停",
+                    elapsed_ms=(self._clock() - t0) * 1000.0,
+                )
+
         mv = self._perform_ui_action(action_id, snap_before, action_desc=action_desc)
         if not mv.completed:
             if mv.reason == "emergency_stop":
@@ -452,6 +633,13 @@ class ActuatorController:
                     message_cn="F11 暂停中，跳过本次自动点击",
                     elapsed_ms=(self._clock() - t0) * 1000.0,
                 )
+            if mv.reason == "bg_post_failed":
+                return ExecutionResult(
+                    status="bg_post_failed",
+                    action_id=int(action_id),
+                    message_cn="后台 PostMessage 投递失败（窗口可能已失活或已回退前台）",
+                    elapsed_ms=(self._clock() - t0) * 1000.0,
+                )
             return ExecutionResult(
                 status="unsupported_action",
                 action_id=int(action_id),
@@ -459,70 +647,115 @@ class ActuatorController:
                 elapsed_ms=(self._clock() - t0) * 1000.0,
             )
 
-        # 闭环状态回读校验（最多等待 2.5s）
-        deadline = self._clock() + float(self.config.desync_timeout_sec)
+        # 闭环状态回读校验（进化类支持 4.5s pending_credit 对账，回合结束支持最多 3 次重试）
+        aid_int = int(action_id)
+        is_evo_action = (EVOLVE_OFFSET <= aid_int < CHOICE_OFFSET) or (SUPER_EVOLVE_OFFSET <= aid_int < USE_EXTRA_PP)
+        is_super_evo = SUPER_EVOLVE_OFFSET <= aid_int < USE_EXTRA_PP
+        if is_evo_action:
+            evo_slot = (aid_int - SUPER_EVOLVE_OFFSET) if is_super_evo else (aid_int - EVOLVE_OFFSET)
+            self._pending_evolve_credit = {
+                "turn": snap_before.turn,
+                "action_id": aid_int,
+                "slot": evo_slot,
+                "super": is_super_evo,
+                "deadline": self._clock() + max(float(self.config.desync_timeout_sec), float(self.config.evolve_credit_timeout_sec)),
+            }
+            wait_sec = max(float(self.config.desync_timeout_sec), float(self.config.evolve_credit_timeout_sec))
+        else:
+            wait_sec = float(self.config.desync_timeout_sec)
+
+        max_attempts = max(1, int(self.config.end_turn_max_retries)) if aid_int == END_TURN else 1
         poll_dt = max(0.01, float(self.config.poll_interval_sec))
-        while True:
-            if self.mouse.is_emergency_stopped():
-                self.on_emergency_stop()
-                return ExecutionResult(
-                    status="emergency_stopped",
-                    action_id=int(action_id),
-                    message_cn="轮询期间触发 F12 急停，已立即停机",
-                    elapsed_ms=(self._clock() - t0) * 1000.0,
-                )
+        snap_next: LedgerSnapshot | None = None
 
-            polled = poll_snapshot_fn()
-            snap_next, polled_lc = _extract_lifecycle(polled)
-            cur_lc = lifecycle_fn() if lifecycle_fn is not None else polled_lc
-            if not self.check_lifecycle_or_trip(cur_lc):
-                return ExecutionResult(
-                    status="circuit_breaker_tripped",
-                    action_id=int(action_id),
-                    message_cn=self.lock_reason or "检测到非标准局外弹窗，已安全熔断停机",
-                    elapsed_ms=(self._clock() - t0) * 1000.0,
-                    snap_after=snap_next,
-                )
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                mv_retry = self._perform_ui_action(aid_int, snap_before, action_desc=action_desc)
+                if not mv_retry.completed:
+                    break
+            deadline = self._clock() + wait_sec
+            while True:
+                if self.mouse.is_emergency_stopped():
+                    self.on_emergency_stop()
+                    return ExecutionResult(
+                        status="emergency_stopped",
+                        action_id=aid_int,
+                        message_cn="轮询期间触发 F12 急停，已立即停机",
+                        elapsed_ms=(self._clock() - t0) * 1000.0,
+                    )
 
-            if snap_next is not None:
-                if snap_next.mid_match_degraded:
-                    self.disable("检测到中途接入降级态，自动锁定")
+                polled = poll_snapshot_fn()
+                snap_next, polled_lc = _extract_lifecycle(polled)
+                cur_lc = lifecycle_fn() if lifecycle_fn is not None else polled_lc
+                if not self.check_lifecycle_or_trip(cur_lc):
                     return ExecutionResult(
-                        status="locked_out",
-                        action_id=int(action_id),
-                        message_cn="状态退化为中途接入，已锁定自动代打",
-                        elapsed_ms=(self._clock() - t0) * 1000.0,
-                        snap_after=snap_next,
-                    )
-                if snap_next.desync_need_cancel:
-                    self.mouse.right_click_cancel()
-                    return ExecutionResult(
-                        status="desync_cancelled_replan",
-                        action_id=int(action_id),
-                        message_cn="检测到弹窗影子状态失步，已发送右键取消并退回重算",
-                        right_clicked_cancel=True,
-                        elapsed_ms=(self._clock() - t0) * 1000.0,
-                        snap_after=snap_next,
-                    )
-                if _has_state_advanced(snap_before, snap_next, action_id=int(action_id)):
-                    return ExecutionResult(
-                        status="success",
-                        action_id=int(action_id),
-                        message_cn=f"动作 #{action_id} 执行成功且状态已推进",
+                        status="circuit_breaker_tripped",
+                        action_id=aid_int,
+                        message_cn=self.lock_reason or "检测到非标准局外弹窗，已安全熔断停机",
                         elapsed_ms=(self._clock() - t0) * 1000.0,
                         snap_after=snap_next,
                     )
 
-            if self._clock() >= deadline:
-                # Review Focus #5: 2.5s 状态未推进 -> 立刻放弃剩余动作队列，发一次右键取消退回主阶段重算
-                self.mouse.right_click_cancel()
-                return ExecutionResult(
-                    status="desync_cancelled_replan",
-                    action_id=int(action_id),
-                    message_cn="2.5 秒内内存状态未推进，已自动右键取消并退回重读重算",
-                    right_clicked_cancel=True,
-                    elapsed_ms=(self._clock() - t0) * 1000.0,
-                    snap_after=snap_next,
-                )
+                if snap_next is not None:
+                    if snap_next.mid_match_degraded:
+                        self.disable("检测到中途接入降级态，自动锁定")
+                        return ExecutionResult(
+                            status="locked_out",
+                            action_id=aid_int,
+                            message_cn="状态退化为中途接入，已锁定自动代打",
+                            elapsed_ms=(self._clock() - t0) * 1000.0,
+                            snap_after=snap_next,
+                        )
+                    if snap_next.desync_need_cancel:
+                        self.dispatch_right_click_cancel()
+                        self.record_turn_action_failure(snap_before.turn, aid_int)
+                        return ExecutionResult(
+                            status="desync_cancelled_replan",
+                            action_id=aid_int,
+                            message_cn="检测到弹窗影子状态失步，已发送右键取消并退回重算",
+                            right_clicked_cancel=True,
+                            elapsed_ms=(self._clock() - t0) * 1000.0,
+                            snap_after=snap_next,
+                        )
+                    if _has_state_advanced(snap_before, snap_next, action_id=aid_int) or (
+                        is_evo_action and self._has_evolve_credit_reconciled(snap_before, snap_next, is_super_evo)
+                    ):
+                        if is_evo_action and self._pending_evolve_credit is not None:
+                            if self._is_pending_evolve_settled(snap_next, self._pending_evolve_credit):
+                                self._pending_evolve_credit = None
+                        else:
+                            self._pending_evolve_credit = None
+                        if (
+                            self.config.client_profile == "steam_intl"
+                            and (PLAY_OFFSET <= aid_int < ATTACK_OFFSET)
+                            and not snap_next.in_popup_shadow_mode
+                        ):
+                            self.close_steam_right_panel()
+                        return ExecutionResult(
+                            status="success",
+                            action_id=aid_int,
+                            message_cn=f"动作 #{aid_int} 执行成功且状态已推进",
+                            elapsed_ms=(self._clock() - t0) * 1000.0,
+                            snap_after=snap_next,
+                        )
 
-            self._sleep(poll_dt)
+                if self._clock() >= deadline:
+                    break
+
+                self._sleep(poll_dt)
+
+        # 超时未推进 -> 记录同回合失败次数（满 2 次自动拉黑切 Top-K 备选），发右键取消退回重算
+        self._pending_evolve_credit = None
+        fails = self.record_turn_action_failure(snap_before.turn, aid_int)
+        self.dispatch_right_click_cancel()
+        return ExecutionResult(
+            status="desync_cancelled_replan",
+            action_id=aid_int,
+            message_cn=(
+                f"{wait_sec:.1f} 秒内内存状态未推进（本回合该动作第 {fails} 次失败），"
+                "已自动右键取消并退回重读重算"
+            ),
+            right_clicked_cancel=True,
+            elapsed_ms=(self._clock() - t0) * 1000.0,
+            snap_after=snap_next,
+        )

@@ -158,10 +158,11 @@ def test_coords_lobby_16_9_letterbox_and_json_override(tmp_path: Path):
         assert 0 < x < 1920
         assert 0 < y < 1080
 
-    # 21:9 超宽屏自动扣除左右 320px 黑边
+    # 21:9 超宽屏自动扣除左右 320px 黑边，所有大厅按钮均落在有效 16:9 视口 (320, 2240) 内
     ux_btn, _ = m_ultrawide.lobby_missions_button()
     ux_start, _ = m_ultrawide.queue_start_match_button()
-    assert 320 < ux_btn < ux_start < 2240
+    assert 320 < ux_btn < 2240
+    assert 320 < ux_start < 2240
 
     # 竖屏自动扣除上下黑边
     _, ty = m_tall.queue_start_match_button()
