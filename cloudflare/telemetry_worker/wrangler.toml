@@ -1,0 +1,8 @@
+name = "svwb-ai-telemetry-worker"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# 可选匿名众包模板：部署前请先在 Cloudflare 控制台创建 R2 存储桶并替换 bucket_name
+[[r2_buckets]]
+binding = "TELEMETRY_BUCKET"
+bucket_name = "svwb-ai-anonymous-telemetry"

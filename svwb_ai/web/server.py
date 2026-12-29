@@ -1302,6 +1302,8 @@ def _make_handler(
             set_id=_query_param(qs, "set_id"),
             limit=_query_param(qs, "limit", "80"),
         ),
+        "/api/studio/engine/unknown_todo": lambda _qs: studio_data.get_unknown_todo_view(),
+        "/api/studio/ops/diagnostics": lambda _qs: studio_data.get_ops_diagnostics(),
         "/api/studio/intel/opponent": lambda _qs: state.get_studio_opponent_intel(),
         "/api/studio/intel/timeline": lambda qs: state.get_studio_replay_timeline(
             limit=_query_param(qs, "limit", "120"),
@@ -1317,6 +1319,7 @@ def _make_handler(
         "/api/studio/airena/stop": lambda p: studio_jobs.stop_airena_job(p),
         "/api/studio/intel/meta/sync": lambda p: state.trigger_studio_meta_sync(p),
         "/api/studio/intel/overlays": lambda p: state.update_studio_overlays(p),
+        "/api/studio/ops/export_bundle": lambda p: studio_data.export_ops_diagnostic_bundle(p),
     }
 
     class WorkbenchHandler(BaseHTTPRequestHandler):

@@ -256,6 +256,7 @@ class ReplayDetailPayload(TypedDict):
     meta_line: str
     arena_url: str
     steps: list[ReplayStep]
+    board_frames: list[dict[str, Any]]
     raw_markdown: str
     found_zh: bool
 

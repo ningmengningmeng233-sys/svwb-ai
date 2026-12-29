@@ -14,6 +14,13 @@ from typing import Any, Callable, Literal, TypeVar
 from svwb_ai.brain.router import _CROSS_VARIANT_FALLBACK_GROUPS
 from svwb_ai.cards.master_sync import CardNormalizer
 from svwb_ai.decks.registry import CLASS_NAMES_CN, DeckRegistry
+from svwb_ai.observer.client_updater import (
+    LogRedactor,
+    discover_all_clients,
+    export_redacted_diagnostic_bundle,
+    inspect_log_budget,
+    rotate_logs,
+)
 from svwb_ai.web.studio_types import (
     BundleCardItem,
     ChecklistItem,
@@ -933,6 +940,382 @@ class StudioDataStore:
             "raw_markdown": "\n".join(matched).strip(),
         }
 
+    def _build_card_name_lookup(self) -> dict[str, dict[str, Any]]:
+        """构建中/日卡名 -> 基础属性（费用、类型、攻血）缓存映射，供桌面棋盘回放器还原真实身材。"""
+        bundle = self.load_bundle_data()
+        _, id_to_jp = self.load_jp_names()
+        sig = (bundle["rules_sha256"], len(bundle["cards"]), len(id_to_jp))
+
+        def _load() -> dict[str, dict[str, Any]]:
+            lookup: dict[str, dict[str, Any]] = {}
+            for card in bundle["cards"]:
+                cid = str(safe_int(card.get("card_id"), 0))
+                cname = str(card.get("name") or "").strip()
+                jpname = str(id_to_jp.get(cid, "") or "").strip()
+                ctype = str(card.get("card_type") or "").strip().lower()
+                atk_raw = card.get("attack")
+                life_raw = card.get("life")
+                info = {
+                    "cost": max(0, safe_int(card.get("cost"), 1)),
+                    "card_type": ctype,
+                    "atk": safe_int(atk_raw, 0)
+                    if atk_raw is not None and not isinstance(atk_raw, bool)
+                    else 0,
+                    "hp": safe_int(life_raw, 0)
+                    if life_raw is not None and not isinstance(life_raw, bool)
+                    else 0,
+                }
+                if cname:
+                    lookup[cname] = info
+                if jpname:
+                    lookup[jpname] = info
+            return lookup
+
+        return self._cached("card_name_lookup", sig, _load)
+
+    def build_replay_board_frames(
+        self,
+        steps: list[ReplayStep],
+        *,
+        header: str = "",
+    ) -> list[dict[str, Any]]:
+        """将结构化中文战报步骤同步重构为可视化桌面棋盘帧序列（供 Studio 2.0 进度条播放器逐帧回放）。"""
+        if not steps:
+            return []
+
+        card_lookup = self._build_card_name_lookup()
+        turn_re = re.compile(r"(?:第\s*(\d+)\s*回合|T(\d+))", re.IGNORECASE)
+        card_bracket_re = re.compile(r"【([^】]+)】")
+        modifier_tags = {
+            "额外PP",
+            "增强",
+            "爆能强化",
+            "必杀",
+            "守护",
+            "疾驰",
+            "突进",
+            "进化",
+            "超进化",
+            "选择",
+            "融合",
+            "Act",
+            "模式",
+            "激奏",
+            "结晶",
+        }
+        play_prefix_re = re.compile(
+            r"^(?:\[[^\]]+\]\s*)?(.+?)(?:【[^】]+】)*(?:打出|召唤|咏唱)"
+        )
+        evo_prefix_re = re.compile(
+            r"^(?:\[[^\]]+\]\s*)?(.+?)(?:【[^】]+】)*(?:超进化|进化)"
+        )
+        act_prefix_re = re.compile(
+            r"^(?:\[[^\]]+\]\s*)?(.+?)(?:【[^】]+】)*启动"
+        )
+        fusion_re = re.compile(r"^(?:\[[^\]]+\]\s*)?(.+?)に(.+?)を融合")
+        atk_unit_re = re.compile(
+            r"用\s+(.+?)\s+攻击\s+(.+?)(?:\((\d+)/(\d+)\))?$"
+        )
+        atk_face_re = re.compile(r"^(?:\[[^\]]+\]\s*)?(.+?)\s+攻击主战者")
+        dmg_re = re.compile(r"(\d+)\s*点伤害")
+        heal_re = re.compile(r"回复\s*(\d+)\s*点")
+        hp_pair_re = re.compile(r"HP\s*(\d+)\s*[:/]\s*(\d+)", re.IGNORECASE)
+        pp_re = re.compile(r"PP\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+
+        def _clean_card_name(raw: str) -> str:
+            cleaned = re.sub(r"（[^）]*）", "", raw)
+            cleaned = re.sub(r"\(\d+/\d+\)", "", cleaned)
+            cleaned = re.sub(r"【[^】]*】", "", cleaned)
+            return cleaned.strip(" 『』[]：:")
+
+        def _extract_primary_card(text: str, *, regex: re.Pattern[str] | None = None) -> str:
+            bracket_cards = [
+                m.strip()
+                for m in card_bracket_re.findall(text)
+                if m.strip() and m.strip() not in modifier_tags
+            ]
+            if regex is not None:
+                rm = regex.search(text)
+                if rm:
+                    cand = _clean_card_name(rm.group(1))
+                    if cand and cand not in ("我方", "对手", "先手", "后手", "打出", "召唤", "咏唱"):
+                        return cand
+            if bracket_cards:
+                return _clean_card_name(bracket_cards[0])
+            return ""
+
+        def _card_meta(name: str) -> dict[str, Any]:
+            info = card_lookup.get(name)
+            if info is not None:
+                return info
+            return {"cost": 1, "card_type": "follower", "atk": 2, "hp": 2}
+
+        def _blank_side() -> dict[str, Any]:
+            return {
+                "hp": 20,
+                "max_hp": 20,
+                "pp": 1,
+                "max_pp": 1,
+                "evo": 2,
+                "super_evo": 2,
+                "crests": [],
+                "hand": [],
+                "board": [],
+            }
+
+        me = _blank_side()
+        opp = _blank_side()
+        me_is_first = "我方后手" not in header
+        me_turn = 1 if me_is_first else 0
+        opp_turn = 0 if me_is_first else 1
+        cur_turn = 1
+        frames: list[dict[str, Any]] = []
+
+        for idx, st in enumerate(steps):
+            seq = int(st.get("seq", idx + 1))
+            actor_raw = str(st.get("actor") or "").strip()
+            text = str(st.get("text") or "").strip()
+            is_opp = any(k in actor_raw.lower() for k in ("对手", "敌方", "opp", "enemy"))
+            side = opp if is_opp else me
+            other = me if is_opp else opp
+
+            tm = turn_re.search(f"{actor_raw} {text}")
+            if tm:
+                t_val = int(tm.group(1) or tm.group(2))
+                if t_val != cur_turn:
+                    cur_turn = max(1, t_val)
+                    side["max_pp"] = min(10, cur_turn)
+                    side["pp"] = side["max_pp"]
+
+            ppm = pp_re.search(text)
+            if ppm:
+                side["pp"] = max(0, int(ppm.group(1)))
+                side["max_pp"] = max(1, int(ppm.group(2)))
+
+            hpm = hp_pair_re.search(text)
+            if hpm:
+                me["hp"] = max(0, int(hpm.group(1)))
+                opp["hp"] = max(0, int(hpm.group(2)))
+
+            used_extra_pp = "【额外PP】" in text
+            fus_m = fusion_re.search(text)
+            atk_u_m = atk_unit_re.search(text)
+            atk_f_m = atk_face_re.search(text)
+
+            if fus_m:
+                host_card = _clean_card_name(fus_m.group(1))
+                if host_card and host_card not in side["hand"]:
+                    side["hand"] = (side["hand"] + [host_card])[-6:]
+            elif atk_u_m:
+                att_name = _clean_card_name(atk_u_m.group(1))
+                def_name = _clean_card_name(atk_u_m.group(2))
+                att_unit = next((u for u in side["board"] if u["name"] == att_name), None)
+                def_unit = next((u for u in other["board"] if u["name"] == def_name), None)
+                if def_unit is None and atk_u_m.group(3) and atk_u_m.group(4):
+                    def_unit = {
+                        "name": def_name,
+                        "kind": "unit",
+                        "atk": int(atk_u_m.group(3)),
+                        "hp": int(atk_u_m.group(4)),
+                        "evolved": False,
+                        "super_evolved": False,
+                    }
+                    if len(other["board"]) < 5:
+                        other["board"].append(def_unit)
+                att_atk = att_unit["atk"] if att_unit else max(1, _card_meta(att_name)["atk"])
+                def_atk = def_unit["atk"] if def_unit else max(1, _card_meta(def_name)["atk"])
+                if def_unit is not None:
+                    def_unit["hp"] = def_unit.get("hp", 2) - att_atk
+                    if def_unit["hp"] <= 0:
+                        other["board"] = [u for u in other["board"] if u is not def_unit]
+                if att_unit is not None:
+                    att_unit["hp"] = att_unit.get("hp", 2) - def_atk
+                    if att_unit["hp"] <= 0:
+                        side["board"] = [u for u in side["board"] if u is not att_unit]
+            elif atk_f_m:
+                att_name = _clean_card_name(atk_f_m.group(1))
+                att_unit = next((u for u in side["board"] if u["name"] == att_name), None)
+                att_atk = att_unit["atk"] if att_unit else max(1, _card_meta(att_name)["atk"])
+                other["hp"] = max(0, other["hp"] - max(0, att_atk))
+            elif "超进化" in text:
+                primary_card = _extract_primary_card(text, regex=evo_prefix_re)
+                side["super_evo"] = max(0, side["super_evo"] - 1)
+                if primary_card:
+                    for u in side["board"]:
+                        if u["name"] == primary_card:
+                            u["super_evolved"] = True
+                            u["atk"] = u.get("atk", 2) + 3
+                            u["hp"] = u.get("hp", 2) + 3
+                            break
+            elif "进化" in text:
+                primary_card = _extract_primary_card(text, regex=evo_prefix_re)
+                side["evo"] = max(0, side["evo"] - 1)
+                if primary_card:
+                    for u in side["board"]:
+                        if u["name"] == primary_card:
+                            u["evolved"] = True
+                            u["atk"] = u.get("atk", 2) + 2
+                            u["hp"] = u.get("hp", 2) + 2
+                            break
+            elif ("纹章" in text or "信仰" in text) and "打出" not in text:
+                crest_name = _extract_primary_card(text) or "纹章效果"
+                if crest_name not in side["crests"]:
+                    side["crests"] = (side["crests"] + [crest_name])[-4:]
+            elif "打出" in text or "召唤" in text or "咏唱" in text:
+                primary_card = _extract_primary_card(text, regex=play_prefix_re)
+                if primary_card:
+                    meta = _card_meta(primary_card)
+                    if primary_card not in side["hand"]:
+                        side["hand"] = (side["hand"] + [primary_card])[-6:]
+                    ctype = meta["card_type"]
+                    is_spell = ("法术" in text) or (ctype in ("spell", "法术"))
+                    is_amulet = ("护符" in text) or (ctype in ("amulet", "护符"))
+                    if not is_spell and len(side["board"]) < 5:
+                        kind = "amulet" if is_amulet else "unit"
+                        side["board"].append(
+                            {
+                                "name": primary_card,
+                                "kind": kind,
+                                "atk": 0 if kind == "amulet" else max(0, int(meta["atk"])),
+                                "hp": 0 if kind == "amulet" else max(1, int(meta["hp"])),
+                                "evolved": False,
+                                "super_evolved": False,
+                            }
+                        )
+                    avail_pp = side["pp"] + (1 if used_extra_pp else 0)
+                    cost_val = max(0, int(meta["cost"]))
+                    side["pp"] = max(0, avail_pp - cost_val)
+            elif "启动" in text:
+                act_card = _extract_primary_card(text, regex=act_prefix_re)
+                if act_card:
+                    side["board"] = [u for u in side["board"] if u["name"] != act_card]
+            elif "破坏" in text or "消灭" in text:
+                primary_card = _extract_primary_card(text)
+                if primary_card:
+                    other["board"] = [u for u in other["board"] if u["name"] != primary_card]
+            elif "结束回合" in text:
+                if is_opp:
+                    me_turn += 1
+                    me["max_pp"] = min(10, max(1, me_turn))
+                    me["pp"] = me["max_pp"]
+                else:
+                    opp_turn += 1
+                    opp["max_pp"] = min(10, max(1, opp_turn))
+                    opp["pp"] = opp["max_pp"]
+                cur_turn = max(1, me_turn, opp_turn)
+
+            dm = dmg_re.search(text)
+            if dm and not atk_f_m and not hpm and ("主战者" in text or "脸" in text or "直伤" in text):
+                other["hp"] = max(0, other["hp"] - int(dm.group(1)))
+            hm = heal_re.search(text)
+            if hm:
+                side["hp"] = min(side["max_hp"], side["hp"] + int(hm.group(1)))
+
+            frames.append(
+                {
+                    "index": idx,
+                    "seq": seq,
+                    "turn": cur_turn,
+                    "actor": "opp" if is_opp else "me",
+                    "actor_label": actor_raw or ("对手" if is_opp else "我方"),
+                    "text": text,
+                    "me": {
+                        **me,
+                        "crests": list(me["crests"]),
+                        "hand": list(me["hand"]),
+                        "board": [dict(u) for u in me["board"]],
+                    },
+                    "opp": {
+                        **opp,
+                        "crests": list(opp["crests"]),
+                        "hand": list(opp["hand"]),
+                        "board": [dict(u) for u in opp["board"]],
+                    },
+                }
+            )
+        return frames
+
+    def get_unknown_todo_view(self) -> dict[str, Any]:
+        """读取实时 `logs/unknown_cards_todo.md` 未知卡维修清单（全量脱敏，若未落盘则由遥测自动合成）。"""
+        todo_path = self._repo_root / "logs" / "unknown_cards_todo.md"
+        unknowns = self.load_unknown_cards()
+        if todo_path.is_file() and not todo_path.is_symlink():
+            try:
+                raw_md = todo_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw_md = ""
+            exists = True
+        else:
+            exists = False
+            lines = ["# 实战未知卡自动维修清单（实时聚合）", ""]
+            if not unknowns:
+                lines.append("当前未捕获到未实装卡牌或纹章，引擎卡池 100% 覆盖。")
+            else:
+                for u in unknowns[:50]:
+                    lines.append(
+                        f"- `{u['card_id']}` **{u['jp_name'] or u['cn_name'] or '未知卡'}** "
+                        f"({u['class_name']} / {u['zone']}) · 出现 {u['count']} 次"
+                    )
+            raw_md = "\n".join(lines)
+        return {
+            "ok": True,
+            "path": "logs/unknown_cards_todo.md",
+            "exists": exists,
+            "markdown": LogRedactor.redact(raw_md),
+            "unique_types": len(unknowns),
+            "total_occurrences": sum(int(u["count"]) for u in unknowns),
+        }
+
+    def get_ops_diagnostics(self) -> dict[str, Any]:
+        """聚合多端客户端体检（Steam/Epic/国服 .o）、GameAssembly SHA-256、日志水位、词表水位与众包开关状态。"""
+        clients = discover_all_clients(repo_root=self._repo_root)
+        log_budget = inspect_log_budget(self._repo_root / "logs")
+        bundle = self.load_bundle_data()
+        used = len(bundle["cards"])
+        return {
+            "ok": True,
+            "clients": [c.to_dict(redact=True) for c in clients],
+            "log_budget": log_budget,
+            "vocab_gauge": {
+                "used": used,
+                "capacity": VOCAB_CAPACITY,
+                "remaining": max(0, VOCAB_CAPACITY - used),
+                "ratio": round(used / VOCAB_CAPACITY, 4) if VOCAB_CAPACITY else 0.0,
+            },
+            "telemetry": {
+                "enabled": False,
+                "default_policy": "默认关闭 · 零 PII 匿名众包模板（需显式开启）",
+            },
+            "swbai_protocol": {
+                "version": "swbai-protocol/1.0",
+                "transports": ["stdio", "websocket"],
+                "formats": ["rotation_s11", "unlimited"],
+            },
+        }
+
+    def export_ops_diagnostic_bundle(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """可选执行日志轮转后导出全量脱敏诊断压缩包。"""
+        body = payload if isinstance(payload, dict) else {}
+        rotate_raw = body.get("rotate_logs", False)
+        if not isinstance(rotate_raw, bool):
+            raise ValueError("rotate_logs 必须为布尔值")
+        rotate_flag = rotate_raw
+        rotation_res = None
+        if rotate_flag:
+            rotation_res = rotate_logs(self._repo_root / "logs")
+        eng = self.get_engine_overview()
+        res = export_redacted_diagnostic_bundle(
+            self._repo_root,
+            extra_summary={
+                "engine_cards": eng["engine_cards"],
+                "vocab_capacity": eng["vocab_capacity"],
+                "unknown_unique_types": eng["unknown_summary"]["unique_types"],
+                "log_rotation": rotation_res,
+            },
+        )
+        res["log_rotation"] = rotation_res
+        return res
+
     def get_replay_detail(
         self, *, game_id: str, source_file: str = ""
     ) -> ReplayDetailPayload:
@@ -978,6 +1361,9 @@ class StudioDataStore:
                 continue
             parsed = self._parse_markdown_section(text, gid)
             if parsed is not None:
+                board_frames = self.build_replay_board_frames(
+                    parsed["steps"], header=parsed["header"]
+                )
                 return {
                     "ok": True,
                     "game_id": gid,
@@ -985,6 +1371,7 @@ class StudioDataStore:
                     "meta_line": parsed["meta_line"],
                     "arena_url": parsed["arena_url"],
                     "steps": parsed["steps"],
+                    "board_frames": board_frames,
                     "raw_markdown": parsed["raw_markdown"],
                     "found_zh": True,
                 }
@@ -996,6 +1383,7 @@ class StudioDataStore:
             "meta_line": "暂无本地中文战报 Markdown，可通过官网链接查看回放",
             "arena_url": f"https://sv-ai-arena.dev/games/{gid}",
             "steps": [],
+            "board_frames": [],
             "raw_markdown": "",
             "found_zh": False,
         }

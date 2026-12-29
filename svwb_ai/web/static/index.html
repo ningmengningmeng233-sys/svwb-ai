@@ -723,6 +723,59 @@
                   </svg>
                 </a>
               </div>
+              <!-- 可视化桌面棋盘播放器（零打包依赖，与下方中文动作流双向同步） -->
+              <div id="replayBoardPlayer" class="replay-board-player hidden" aria-label="可视化桌面棋盘播放器">
+                <div class="board-player-hud">
+                  <div class="board-leader-bar board-leader-opp">
+                    <span class="leader-role">对手</span>
+                    <span id="bpOppHp" class="leader-stat tabular-nums">HP 20</span>
+                    <span id="bpOppPp" class="leader-stat tabular-nums">PP 1/1</span>
+                    <span id="bpOppEvo" class="leader-stat tabular-nums">EP 2 · SEP 2</span>
+                    <div id="bpOppCrests" class="board-crest-row"></div>
+                  </div>
+                  <div id="bpOppHand" class="board-hand-strip"></div>
+                </div>
+
+                <div class="board-tabletop-lanes">
+                  <div id="bpOppBoard" class="board-lane" aria-label="对手战场"></div>
+                  <div class="board-lane-divider">
+                    <span id="bpTurnBadge" class="pill pill-accent tabular-nums">T1</span>
+                    <span id="bpStepCaption" class="board-step-caption">选择步骤开始回放</span>
+                  </div>
+                  <div id="bpMeBoard" class="board-lane" aria-label="我方战场"></div>
+                </div>
+
+                <div class="board-player-hud">
+                  <div id="bpMeHand" class="board-hand-strip"></div>
+                  <div class="board-leader-bar board-leader-me">
+                    <span class="leader-role">我方</span>
+                    <span id="bpMeHp" class="leader-stat tabular-nums">HP 20</span>
+                    <span id="bpMePp" class="leader-stat tabular-nums">PP 1/1</span>
+                    <span id="bpMeEvo" class="leader-stat tabular-nums">EP 2 · SEP 2</span>
+                    <div id="bpMeCrests" class="board-crest-row"></div>
+                  </div>
+                </div>
+
+                <div class="board-transport-bar">
+                  <div class="board-transport-btns">
+                    <button id="btnBoardFirst" class="btn btn-secondary btn-sm" type="button" title="回到第 1 步">首步</button>
+                    <button id="btnBoardPrev" class="btn btn-secondary btn-sm" type="button" title="上一步">上步</button>
+                    <button id="btnBoardPlayPause" class="btn btn-primary btn-sm" type="button">播放</button>
+                    <button id="btnBoardNext" class="btn btn-secondary btn-sm" type="button" title="下一步">下步</button>
+                    <button id="btnBoardLast" class="btn btn-secondary btn-sm" type="button" title="跳至终局">末步</button>
+                  </div>
+                  <input id="replayBoardScrubber" class="board-scrubber" type="range" min="0" max="0" value="0" aria-label="对局进度条" />
+                  <div class="board-transport-meta">
+                    <span id="bpFrameCounter" class="mono-text tabular-nums">0 / 0</span>
+                    <select id="bpSpeedSelect" class="board-speed-select" aria-label="播放倍速">
+                      <option value="1200">1.0x</option>
+                      <option value="750">1.5x</option>
+                      <option value="450">2.0x</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <div id="readerBody" class="reader-stream"></div>
             </div>
           </div>
@@ -772,8 +825,8 @@
                 <span id="engineSlotPct" class="pill pill-green tabular-nums">--%</span>
               </div>
               <div class="kpi-big tabular-nums">
-                <span id="engineUsedSlots">997</span>
-                <span class="kpi-denom">/ <span id="engineMaxSlots">1024</span></span>
+                <span id="engineUsedSlots">1064</span>
+                <span class="kpi-denom">/ <span id="engineMaxSlots">2048</span></span>
               </div>
               <div class="progress-track">
                 <div id="engineSlotBar" class="progress-fill" style="width: 0%"></div>
@@ -901,6 +954,35 @@
                   <tbody id="engineCardsBody"></tbody>
                 </table>
               </div>
+            </div>
+          </div>
+
+          <!-- Wave 4：多端客户端体检、日志轮转与 unknown_cards_todo.md 实况维修台 -->
+          <div class="engine-split">
+            <div class="surface-card" id="engineOpsCard">
+              <div class="card-head">
+                <div>
+                  <h3 class="card-title">多端体检与脱敏诊断包</h3>
+                  <p class="card-desc">自动发现 Steam / Epic / 国服 .o 直启与 GameAssembly.dll SHA-256 校验，日志上限 10 文件 / 50 MB</p>
+                </div>
+                <div class="btn-row">
+                  <button id="btnExportDiagBundle" class="btn btn-primary btn-sm" type="button">导出脱敏诊断包</button>
+                </div>
+              </div>
+              <div id="opsDiagMeta" class="ops-meta-strip tabular-nums"></div>
+              <div id="opsClientsList" class="ops-clients-list"></div>
+              <p id="opsExportMsg" class="form-hint"></p>
+            </div>
+
+            <div class="surface-card" id="engineTodoCard">
+              <div class="card-head">
+                <div>
+                  <h3 class="card-title">unknown_cards_todo.md 实况维修清单</h3>
+                  <p class="card-desc">自动汇总对局捕获的未知卡牌与待补规则清单（已做隐私脱敏）</p>
+                </div>
+                <span id="engineTodoBadge" class="pill pill-neutral tabular-nums">读取中</span>
+              </div>
+              <pre id="engineTodoPre" class="todo-markdown-box">正在加载维修清单…</pre>
             </div>
           </div>
         </div>

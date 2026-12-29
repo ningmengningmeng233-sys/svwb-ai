@@ -1,6 +1,6 @@
 # SVWB-AI 深度审查地图（AUDIT_MAP）
 
-> 生成时间：2026-12-28 | 基线提交：`13b7b6a` + 整理提交 | 范围：`svwb-ai` 仓库根目录
+> 生成时间：2026-12-29（Waves 1–4 全方位升级更新） | 范围：`svwb-ai` 仓库根目录
 >
 > 本文档所有路径、行数、结论与缺陷坐标均通过实际读取源码与本地脚本核实，直接服务接下来的「全面大升级与大修复」。
 
@@ -9,7 +9,7 @@
 ## 0. 仓库健康快照
 
 - **Git 工作区**：整理前即无残留临时/空目录/调试日志；无 `.tmp`/`.bak`/`.log` 垃圾文件；`vendor/swb-core/target` 本地未生成（如另行设置 `CARGO_TARGET_DIR` 请留意缓存位置）。
-- **卡池与权重**：`vendor/swb-core/data/bundle.json` 共 **997 张卡**（含 15 张 Set-10011 `111xxxxx`，索引 `982..996`）；`models/` 共 17 个目录、总计 **476.17 MB**（权重已 gitignore，详情见 [models/INDEX.md](models/INDEX.md)）。
+- **卡池与权重**：`vendor/swb-core/data/bundle.json` 已升级至 **`swb-core 2.2.0` 共 1,064 张卡 / 1,382 条规则**（含 **78 张 Set-10011**，词表扩容至 **2,048 槽位**）；`models/` 详情见 [models/INDEX.md](models/INDEX.md)。
 - **归档清理**：已将 6 份零引用的历史淘汰/中间评测报告 `git mv` 至 `models/_archive_reports/<deck_id>/`。
 - **`.agents/`**：仅含 `.agents/specs/` 下 3 份阶段契约（`20261223-zero-ocr-reflection-missions.md`、`20261225-s11-pure-spellboost-arena-v5.md`、`verified_game_schemas.md`），无过时 `.agents/wiki/INDEX.md`，原样保留。
 - **静态环境实测**：
@@ -75,7 +75,15 @@ cards/          -> (无内部依赖)
 | `svwb_ai/missions/scheduler.py` | 918 | 任务价值+胜率换牌调度、默认无限天梯与刷宝箱双模式 | `missions.models` |
 | `svwb_ai/missions/lobby_driver.py` | 632 | 零 OCR 大厅点击驱动器（前后状态校验） | `actuator.coords`, `missions.models` |
 | `svwb_ai/web/server.py` | 1276 | `127.0.0.1:8765` Web 控制台服务端 + `/api/brain/decide`（带 Bearer/`X-Brain-Token`） | 聚合全部业务子系统 |
-| `svwb_ai/web/static/{index.html,app.js,style.css}` | 363/704/882 | 中文人机试炼台与「每日任务 & 刷宝箱托管」前端 UI | 调用 `web/server.py` |
+| `svwb_ai/web/static/{index.html,app.js,studio.js,style.css}` | — | SVWB Studio 2.0 七页工作台 + 可视化桌面棋盘回放播放器 + 多端运维卡片 | 调用 `web/server.py` |
+| `svwb_ai/brain/{ward_combat,residual_value,key_probability}.py` | — | 守护墙斩杀 DP + 残差价值 TD MLP + 40 张牌精确抽牌/换牌概率 DP & 直伤解析 | Wave 1 & Wave 3 |
+| `svwb_ai/rl/{mulligan_learner,diff_audit,onnx_parity}.py` | — | 统计学习换牌权重、差分审计、5000 次 Bootstrap/双基线/ONNX 数值等价校验 | Wave 1 |
+| `svwb_ai/observer/{vm_guest,screen_detector,opponent_hand,replay_timeline,client_updater}.py` | — | MuMu 12 PML4 页表只读、画面状态检测、零暗牌记牌、BattleRootMpo 时间轴、多端发现/日志轮转/脱敏包 | Wave 2–4 |
+| `svwb_ai/actuator/{bg_input,visual_calibrator,win32_guard}.py` | — | 默认关闭安全后台输入（黑屏回退+看门狗）、可视化坐标校准器、Win32 Job/Mutex/WindowFollower | Wave 2 |
+| `svwb_ai/overlay/multi_windows.py` | — | 三块线程安全置顶穿透悬浮窗（`pump_gui` + `Alt+1/2/3` 热键 + 1080p 贴边） | Wave 3 |
+| `svwb_ai/decks/svlabo_sync.py` | — | CR>=1850 高段位 Meta 同步并合入 `OpponentProfiler` | Wave 3 |
+| `svwb_ai/arena/{unknown_reporter,swbai_protocol}.py` | — | 未知卡 `unknown_cards_todo.md` 自动汇总 + `SZBAI/swbai-protocol` Stdio/WS 适配器与时间银行 | Wave 1 & Wave 4 |
+| `svwb_ai/utils/telemetry_uploader.py` & `cloudflare/telemetry_worker/` | — | 默认关闭、零 PII、严防 SSRF 的按日 gzip 众包遥测队列与 Cloudflare Worker + R2 接收模板 | Wave 4 |
 
 ### 1.2 `vendor/swb-core/src/` Rust 核心层
 

@@ -31,6 +31,10 @@
     replaySelectedResult: "",
     replaySearch: "",
     selectedReplayId: null,
+    replayBoardFrames: [],
+    replayBoardIndex: 0,
+    replayPlayTimer: null,
+    replayDetailReqSeq: 0,
     engineUnknowns: [],
     engineCardsDebounce: null,
   };
@@ -216,6 +220,9 @@
 
     if (tab !== "airena") {
       stopAirenaPolling();
+    }
+    if (tab !== "replays") {
+      stopReplayPlayback();
     }
 
     if (tab === "overview" && (!studioState.loaded.overview || opts.force)) {
@@ -1093,9 +1100,160 @@
     });
   }
 
+  function stopReplayPlayback() {
+    if (studioState.replayPlayTimer) {
+      clearInterval(studioState.replayPlayTimer);
+      studioState.replayPlayTimer = null;
+    }
+    const btn = $("btnBoardPlayPause");
+    if (btn) btn.textContent = "播放";
+  }
+
+  function renderBoardLane(containerId, cards) {
+    const el = $(containerId);
+    if (!el) return;
+    el.innerHTML = "";
+    const list = Array.isArray(cards) ? cards.slice(0, 5) : [];
+    for (let i = 0; i < 5; i++) {
+      const slot = document.createElement("div");
+      const unit = list[i];
+      if (!unit) {
+        slot.className = "board-slot-card slot-empty";
+        slot.textContent = "空槽";
+      } else {
+        let cls = "board-slot-card";
+        if (unit.super_evolved) cls += " slot-super";
+        else if (unit.evolved) cls += " slot-evolved";
+        slot.className = cls;
+        const badge = unit.super_evolved
+          ? "超进化"
+          : (unit.evolved ? "进化" : (unit.kind === "amulet" ? "护符" : "随从"));
+        const stat = unit.kind === "amulet" ? "护符" : `${unit.atk ?? 0}/${unit.hp ?? 0}`;
+        slot.innerHTML = `
+          <div class="slot-card-name" title="${escapeHtml(unit.name)}">${escapeHtml(unit.name)}</div>
+          <div class="slot-card-foot tabular-nums">
+            <span>${escapeHtml(badge)}</span>
+            <strong>${escapeHtml(stat)}</strong>
+          </div>
+        `;
+      }
+      el.appendChild(slot);
+    }
+  }
+
+  function renderHandStrip(containerId, cards, labelPrefix) {
+    const el = $(containerId);
+    if (!el) return;
+    el.innerHTML = "";
+    const list = Array.isArray(cards) ? cards : [];
+    if (!list.length) {
+      el.innerHTML = `<span class="meta-text">${escapeHtml(labelPrefix)}：暂无已记录手牌</span>`;
+      return;
+    }
+    const labelEl = document.createElement("span");
+    labelEl.className = "meta-text";
+    labelEl.textContent = `${labelPrefix}：`;
+    el.appendChild(labelEl);
+    list.forEach((name) => {
+      const chip = document.createElement("span");
+      chip.className = "board-hand-chip";
+      chip.title = String(name);
+      chip.textContent = String(name);
+      el.appendChild(chip);
+    });
+  }
+
+  function renderCrestsStrip(containerId, crests) {
+    const el = $(containerId);
+    if (!el) return;
+    el.innerHTML = "";
+    (Array.isArray(crests) ? crests : []).forEach((c) => {
+      const span = document.createElement("span");
+      span.className = "pill pill-neutral";
+      span.textContent = String(c);
+      el.appendChild(span);
+    });
+  }
+
+  function seekReplayFrame(rawIndex) {
+    const frames = studioState.replayBoardFrames;
+    const player = $("replayBoardPlayer");
+    if (!player || !frames.length) {
+      player?.classList.add("hidden");
+      return;
+    }
+    player.classList.remove("hidden");
+    const idx = Math.max(0, Math.min(frames.length - 1, Number(rawIndex) || 0));
+    studioState.replayBoardIndex = idx;
+    const fr = frames[idx];
+
+    $("bpOppHp").textContent = `HP ${fr.opp.hp}`;
+    $("bpOppPp").textContent = `PP ${fr.opp.pp}/${fr.opp.max_pp}`;
+    $("bpOppEvo").textContent = `EP ${fr.opp.evo} · SEP ${fr.opp.super_evo}`;
+    $("bpMeHp").textContent = `HP ${fr.me.hp}`;
+    $("bpMePp").textContent = `PP ${fr.me.pp}/${fr.me.max_pp}`;
+    $("bpMeEvo").textContent = `EP ${fr.me.evo} · SEP ${fr.me.super_evo}`;
+    $("bpTurnBadge").textContent = `T${fr.turn}`;
+    $("bpStepCaption").textContent = `#${fr.seq} [${fr.actor_label}] ${fr.text}`;
+    $("bpFrameCounter").textContent = `${idx + 1} / ${frames.length}`;
+
+    const scrubber = $("replayBoardScrubber");
+    if (scrubber) {
+      scrubber.max = String(Math.max(0, frames.length - 1));
+      scrubber.value = String(idx);
+    }
+
+    renderCrestsStrip("bpOppCrests", fr.opp.crests);
+    renderCrestsStrip("bpMeCrests", fr.me.crests);
+    renderHandStrip("bpOppHand", fr.opp.hand, "对手公开牌");
+    renderHandStrip("bpMeHand", fr.me.hand, "我方记录牌");
+    renderBoardLane("bpOppBoard", fr.opp.board);
+    renderBoardLane("bpMeBoard", fr.me.board);
+
+    // 双向高亮同步中文动作流中的当前步骤（仅在步骤容器内平滑定位，不扯动外层视口）
+    const streamBox = $("readerBody");
+    const stepNodes = document.querySelectorAll("#readerBody .replay-turn-lines li[data-step-idx]");
+    stepNodes.forEach((li) => {
+      const active = Number(li.dataset.stepIdx) === idx;
+      li.classList.toggle("step-active", active);
+      if (active && streamBox) {
+        const boxRect = streamBox.getBoundingClientRect();
+        const itemRect = li.getBoundingClientRect();
+        const offsetTop = itemRect.top - boxRect.top + streamBox.scrollTop;
+        const targetScroll = Math.max(0, offsetTop - Math.max(40, streamBox.clientHeight * 0.35));
+        streamBox.scrollTop = targetScroll;
+      }
+    });
+  }
+
+  function toggleReplayPlayback() {
+    if (studioState.replayPlayTimer) {
+      stopReplayPlayback();
+      return;
+    }
+    const frames = studioState.replayBoardFrames;
+    if (!frames.length) return;
+    if (studioState.replayBoardIndex >= frames.length - 1) {
+      seekReplayFrame(0);
+    }
+    const btn = $("btnBoardPlayPause");
+    if (btn) btn.textContent = "暂停";
+    const intervalMs = Math.max(250, Number($("bpSpeedSelect")?.value || 1200));
+    studioState.replayPlayTimer = setInterval(() => {
+      if (studioState.replayBoardIndex >= studioState.replayBoardFrames.length - 1) {
+        stopReplayPlayback();
+        return;
+      }
+      seekReplayFrame(studioState.replayBoardIndex + 1);
+    }, intervalMs);
+  }
+
   function renderReplayBodyStream(detail) {
+    stopReplayPlayback();
     const box = $("readerBody");
     box.innerHTML = "";
+    studioState.replayBoardFrames = Array.isArray(detail.board_frames) ? detail.board_frames : [];
+    studioState.replayBoardIndex = 0;
 
     // 后端直接返回结构化 steps: [{ seq, actor, text }]
     if (Array.isArray(detail.steps) && detail.steps.length) {
@@ -1108,17 +1266,25 @@
 
       const ol = document.createElement("ol");
       ol.className = "replay-turn-lines";
-      detail.steps.forEach((step) => {
+      detail.steps.forEach((step, idx) => {
         const li = document.createElement("li");
+        li.dataset.stepIdx = String(idx);
         const seqStr = step.seq !== undefined ? `#${step.seq} ` : "";
         const actorStr = step.actor ? `[${step.actor}] ` : "";
         li.textContent = `${seqStr}${actorStr}${step.text || ""}`;
+        li.addEventListener("click", () => {
+          stopReplayPlayback();
+          seekReplayFrame(idx);
+        });
         ol.appendChild(li);
       });
       block.appendChild(ol);
       box.appendChild(block);
+      seekReplayFrame(0);
       return;
     }
+
+    $("replayBoardPlayer")?.classList.add("hidden");
 
     const md = detail.raw_markdown || "";
     if (!md.trim()) {
@@ -1170,8 +1336,10 @@
   }
 
   async function loadReplayDetail(row) {
+    stopReplayPlayback();
     const gid = String(row.game_id || row.id || "");
     if (!gid) return;
+    const reqSeq = ++studioState.replayDetailReqSeq;
     $("replayReaderEmpty").classList.add("hidden");
     $("replayReaderError").classList.add("hidden");
     $("replayReaderContent").classList.add("hidden");
@@ -1182,6 +1350,7 @@
 
     try {
       const detail = await studioApi(`/api/studio/replays/detail?${params.toString()}`);
+      if (reqSeq !== studioState.replayDetailReqSeq) return;
       $("replayReaderLoading").classList.add("hidden");
       $("replayReaderContent").classList.remove("hidden");
 
@@ -1209,6 +1378,8 @@
 
       renderReplayBodyStream(detail);
     } catch (err) {
+      if (reqSeq !== studioState.replayDetailReqSeq) return;
+      stopReplayPlayback();
       $("replayReaderLoading").classList.add("hidden");
       $("replayReaderErrorMsg").textContent = err.message;
       $("replayReaderError").classList.remove("hidden");
@@ -1216,6 +1387,7 @@
   }
 
   async function loadReplays() {
+    stopReplayPlayback();
     $("replaysError").classList.add("hidden");
     $("replaysLoading").classList.remove("hidden");
     $("replaysEmpty").classList.add("hidden");
@@ -1375,6 +1547,100 @@
     }
   }
 
+  async function loadEngineOpsAndTodo() {
+    const [diagRes, todoRes] = await Promise.allSettled([
+      studioApi("/api/studio/ops/diagnostics"),
+      studioApi("/api/studio/engine/unknown_todo"),
+    ]);
+
+    const metaBox = $("opsDiagMeta");
+    const cliBox = $("opsClientsList");
+    if (diagRes.status === "fulfilled") {
+      const diag = diagRes.value;
+      if (metaBox) {
+        const lb = diag.log_budget || {};
+        const vg = diag.vocab_gauge || {};
+        const tel = diag.telemetry || {};
+        metaBox.innerHTML = `
+          <span class="pill pill-accent">词表水位 ${escapeHtml(vg.used ?? 0)} / ${escapeHtml(vg.capacity ?? 2048)}</span>
+          <span class="pill ${lb.over_budget ? "pill-amber" : "pill-green"}">日志占用 ${escapeHtml(lb.file_count ?? 0)} 文件 · ${escapeHtml(lb.total_mb ?? 0)} MB / 50 MB</span>
+          <span class="pill pill-neutral">众包遥测：${tel.enabled ? "已开启" : "默认关闭"}</span>
+          <span class="pill pill-neutral">swbai-protocol Stdio/WS 就绪</span>
+        `;
+      }
+      if (cliBox) {
+        cliBox.innerHTML = "";
+        const clients = Array.isArray(diag.clients) ? diag.clients : [];
+        if (!clients.length) {
+          cliBox.innerHTML = '<div class="empty-inline">本机未自动扫描到 Steam / Epic / 国服高清客户端目录（可在运行游戏时自动附着）。</div>';
+        } else {
+          clients.forEach((c) => {
+            const row = document.createElement("div");
+            row.className = "ops-client-row";
+            const pillCls = c.profile_status === "matched"
+              ? "pill-green"
+              : (c.profile_status === "updated_version_warning" ? "pill-amber" : "pill-neutral");
+            const shaShort = c.game_assembly_sha256 ? `${c.game_assembly_sha256.slice(0, 12)}…` : "未检出";
+            row.innerHTML = `
+              <div>
+                <div class="ops-client-title">${escapeHtml(c.label_cn)}</div>
+                <div class="ops-client-sub mono-text">GameAssembly SHA-256: ${escapeHtml(shaShort)} · ${escapeHtml(c.note_cn)}</div>
+              </div>
+              <span class="pill ${pillCls}">${escapeHtml(c.profile_status)}</span>
+            `;
+            cliBox.appendChild(row);
+          });
+        }
+      }
+    } else {
+      if (metaBox) {
+        metaBox.innerHTML = '<span class="pill pill-red">多端体检加载失败</span>';
+      }
+      if (cliBox) {
+        cliBox.innerHTML = `<div class="inline-notice notice-red">多端体检读取失败：${escapeHtml(diagRes.reason?.message || "服务异常")}</div>`;
+      }
+    }
+
+    const todoBadge = $("engineTodoBadge");
+    const todoPre = $("engineTodoPre");
+    if (todoRes.status === "fulfilled") {
+      const todo = todoRes.value;
+      if (todoBadge) {
+        todoBadge.textContent = `${todo.unique_types ?? 0} 种 · ${todo.total_occurrences ?? 0} 次`;
+        todoBadge.className = `pill ${(todo.unique_types ?? 0) > 0 ? "pill-amber" : "pill-green"} tabular-nums`;
+      }
+      if (todoPre) {
+        todoPre.textContent = todo.markdown || "暂无未知卡待修清单。";
+      }
+    } else {
+      if (todoBadge) {
+        todoBadge.textContent = "加载失败";
+        todoBadge.className = "pill pill-red";
+      }
+      if (todoPre) {
+        todoPre.textContent = `加载 unknown_cards_todo.md 失败：${todoRes.reason?.message || "请点击顶栏刷新重试"}`;
+      }
+    }
+  }
+
+  async function exportDiagnosticBundle() {
+    const btn = $("btnExportDiagBundle");
+    const msg = $("opsExportMsg");
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = "正在执行日志水位检查并生成脱敏诊断包…";
+    try {
+      const res = await studioApi("/api/studio/ops/export_bundle", "POST", { rotate_logs: true });
+      if (msg) {
+        msg.textContent = `${res.message_cn || "脱敏诊断包已导出"}（${Math.round((res.size_bytes || 0) / 1024)} KB）`;
+      }
+      await loadEngineOpsAndTodo();
+    } catch (err) {
+      if (msg) msg.textContent = `导出失败：${err.message}`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function loadEngine() {
     $("engineError").classList.add("hidden");
     $("engineSummaryLoading").classList.remove("hidden");
@@ -1386,7 +1652,7 @@
       renderEngineOverview(data);
       $("engineSummaryLoading").classList.add("hidden");
       $("engineSummarySection").classList.remove("hidden");
-      await searchEngineCards();
+      await Promise.all([searchEngineCards(), loadEngineOpsAndTodo()]);
     } catch (err) {
       $("engineSummaryLoading").classList.add("hidden");
       $("engineErrorMsg").textContent = err.message;
@@ -1526,6 +1792,35 @@
       );
       if (found) loadReplayDetail(found);
     });
+
+    $("btnBoardFirst")?.addEventListener("click", () => {
+      stopReplayPlayback();
+      seekReplayFrame(0);
+    });
+    $("btnBoardPrev")?.addEventListener("click", () => {
+      stopReplayPlayback();
+      seekReplayFrame(studioState.replayBoardIndex - 1);
+    });
+    $("btnBoardPlayPause")?.addEventListener("click", toggleReplayPlayback);
+    $("btnBoardNext")?.addEventListener("click", () => {
+      stopReplayPlayback();
+      seekReplayFrame(studioState.replayBoardIndex + 1);
+    });
+    $("btnBoardLast")?.addEventListener("click", () => {
+      stopReplayPlayback();
+      seekReplayFrame(Math.max(0, studioState.replayBoardFrames.length - 1));
+    });
+    $("replayBoardScrubber")?.addEventListener("input", (ev) => {
+      stopReplayPlayback();
+      seekReplayFrame(Number(ev.target.value || 0));
+    });
+    $("bpSpeedSelect")?.addEventListener("change", () => {
+      if (studioState.replayPlayTimer) {
+        stopReplayPlayback();
+        toggleReplayPlayback();
+      }
+    });
+    $("btnExportDiagBundle")?.addEventListener("click", exportDiagnosticBundle);
 
     $("unknownSearchInput")?.addEventListener("input", renderUnknownCardsTable);
     $("engineCardSearchInput")?.addEventListener("input", () => {

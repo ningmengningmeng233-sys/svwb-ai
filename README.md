@@ -20,20 +20,24 @@
 
 ## 核心能力
 
-- **Rust 规则与搜索内核（`vendor/swb-core` → `svwb_ai/swb_core`）**：
-  - 覆盖 **997 张卡牌**（含 15 张 Set-10011 新包核心卡），提供 `obs_v3`（1024B）、`oracle`（256B）、`action-112-v2` 动作空间与多线程 `BatchEnv` / `Teacher`（束搜索 + 确定性斩杀求解 + 信念世界采样）/ `NetServer`。
-- **16 套王牌构筑与赛制隔离对手池（`data/decks/`）**：
-  - `ace_decks.json` 注册 16 套王牌，`meta_archetypes.json` 收录 64 套天梯原型，支持 `rotation_s11` / `unlimited` 赛制严格隔离。
-- **SV AiRENA S11 实盘对战与复盘采集（`svwb_ai/arena/`）**：
-  - 连接池幂等分级重试、断点续打连战编排（`svwb_ai.arena.series`）、4-bit 换牌位掩码映射、日文片假名纹章自动识别（含 233 张 S11 日文卡名表 `data/arena_jp_card_names.json`）、三层未知卡防御与全明牌复盘采集器（`arena_s11_replays.npz`，300 局 27,562 条高分样本）。
+- **Rust 规则与搜索内核（`vendor/swb-core 2.2.0` → `svwb_ai/swb_core`）**：
+  - 覆盖 **1,064 张卡牌 / 1,382 条规则**（含 **78 张 Set-10011** 全量新包卡与 2,048 词表槽位，剩余 984 槽），提供 `obs_v3`（1024B）、`oracle`（256B）、`action-112-v2` 动作空间、多线程 `BatchEnv` / `Teacher` / `NetServer`，内置精确**守护墙交换斩杀 DP（`ward_combat`）**、**残差价值 TD MLP（`residual_value`）**与统计学习起手换牌权重（`mulligan_weights.json`）。
+- **16 套王牌构筑与高段位 Meta 联动（`data/decks/`, `svwb_ai/decks/svlabo_sync.py`）**：
+  - `ace_decks.json` 注册 16 套王牌，`meta_archetypes.json` 收录 64 套天梯原型，支持 `rotation_s11` / `unlimited` 赛制严格隔离与 `svlabo` CR>=1850 高段位 Meta 定时同步合入对手画像。
+- **SV AiRENA S11 实盘对战、`swbai-protocol` 与复盘采集（`svwb_ai/arena/`）**：
+  - 连接池幂等分级重试、断点续打连战编排（`svwb_ai.arena.series`）、4-bit 换牌位掩码映射、日文片假名纹章自动识别（含 233 张 S11 日文卡名表 `data/arena_jp_card_names.json`）、三层未知卡防御 + 自动维修清单（`unknown_reporter`）、全明牌纯 2.2.0 复盘采集（`arena_s11_replays.npz`，320 局 29,032 条高分样本，97.87% 匹配率）以及 **`SZBAI/swbai-protocol`（Stdio JSON-Lines / WebSocket + RiichiLab 时间银行）**双赛制擂台适配器。
 - **V5 强化学习训练与严苛统计门禁（`svwb_ai/rl/`, `svwb_ai/colab_pipeline/`）**：
-  - `EntityActionNet`（支持离散手牌费用/魔力增幅/可用性嵌入）、Teacher + Arena 混合蒸馏、PPO / Hard-PFSP 联赛、阶段级 SHA-256 原子断点续训（`--resume`）、五道门禁（含部署级配对 CRN 95% Student-t 置信区间统计检验，拒绝 0 增益放行）。
-- **SVWB Studio 本地 7 页 Web 控制台与只读参谋工具（`svwb_ai/{observer,overlay,actuator,missions,web}/`）**：
-  - 零构建依赖的 **SVWB Studio** 七大工作台（总览与进度、模型与策略门禁、AiRENA 实战演练与三级安全锁、中文战报复盘、997/1024 卡牌与引擎检索、离线人机试炼、每日任务与刷宝箱托管），内置四重防跨站门禁（Host / Origin / JSON Content-Type / `X-Studio-CSRF`）、内存态脱敏 API Key 与服务退出自动回收子进程；同时提供外部只读内存感知、本地 `MasterMemory` 解析、Windows 置顶穿透参谋悬浮窗及远程大脑 HTTP API。
+  - `EntityActionNet`（2048 词表 + `15% card_id_dropout` + 离散手牌嵌入）、Teacher + Arena 混合蒸馏、PPO / Hard-PFSP 联赛、阶段级 SHA-256 原子断点续训（`--resume`）、Cost Guard、**5,000 次 Bootstrap 置信区间 + 双基线门禁 + 16-世界 CRN 可避免死亡率 + ONNX 等价性校验与差分审计（`diff_audit`）**。
+- **三端外部只读感知、安全拟人操作器与多浮窗战术情报（`svwb_ai/{observer,overlay,actuator,missions}/`）**：
+  - 纯外部只读支持 **Steam 国际服 + 国服高清 `.o` + MuMu 12（x86_64 PML4/FNV-1a 客机页表）**，4–8 线程 16MB 并行扫描与 25s 卡顿/牌库跳变重扫、5 次重试原子落盘；
+  - 闭环拟人执行器支持 5 大出牌原语、默认关闭的后台安全模式（黑屏自动回退 + Win64 看门狗）、有界大厅自环/双确认/断线重连/防污染选卡与可视化校准器；
+  - 分级零暗牌泄漏对手记牌器（`opponent_hand`）、40 张牌精确换牌与抽牌概率 DP（`key_probability`）+ `bundle.json` 1,382 规则直伤解析、只读 `BattleRootMpo` 回合时间轴（`replay_timeline`）与三块可拖动置顶穿透悬浮窗（`multi_windows`，`Alt+1/2/3` 快捷键）。
+- **SVWB Studio 2.0 本地 7 页 Web 控制台与可选匿名众包模板（`svwb_ai/web/`, `cloudflare/telemetry_worker/`）**：
+  - 零构建依赖的 **SVWB Studio 2.0** 七大工作台新增：**可视化桌面棋盘回放播放器**（5 槽双战场/真实攻血身材/进化高亮/进度条与中文动作流双向同步）、**`1064 / 2048` 词表水位**、**`unknown_cards_todo.md` 实况维修清单**、**Steam/Epic/国服 `.o` 自动发现与 `GameAssembly.dll` SHA-256 体检**、**日志预算（`<=10 文件 / <=50 MB`）自动轮转与一键全量脱敏诊断包导出**；保留四重防跨站门禁（Host / Origin / JSON Content-Type / `X-Studio-CSRF`）并提供**默认关闭、零 PII、严防 SSRF** 的 Cloudflare Worker + R2 匿名遥测模板。
 
-## 实盘与评测参考（2026-12-28）
+## 实盘与评测参考（2026-12-29）
 
-- **全仓自动化测试**：Rust 引擎测试 `17/17` + Python 回归测试 `221` 项覆盖核心训练、门禁、路由与实盘桥接。
+- **全仓自动化测试**：Rust 引擎测试 `17/17` + Python 回归测试 **275 项**全通过，覆盖 Waves 1–4 引擎/训练/门禁/三端观测/战术情报/多浮窗与 Studio 2.0 控制台。
 - **SV AiRENA S11 实盘 80 局压测（4 套王牌 × 20 局，0 崩溃 / 0 换牌回退 / 0 409-400 报错）**：
   - 凯尔贝洛斯梦魇（`r_nightmare_cerb_s11`，纯搜索）：`12 胜 8 负`（`60.0%`，先手 `6-0`，均步耗 `799 ms`）
   - 人偶造物鱼（`r_portal_af1950_s11`，纯搜索）：`11 胜 9 负`（`55.0%`，0 未知卡局 `62.5%`，均步耗 `965 ms`）
@@ -63,8 +67,9 @@ svwb-ai/
 │  ├─ utils/                    # 原子 I/O 与安全权重加载工具
 │  ├─ run_advisor.py            # 参谋 / Web 控制台总入口 CLI
 │  └─ train_deck.py             # 卡组注册与训练任务清单生成 CLI
+├─ cloudflare/telemetry_worker/ # 可选零 PII 匿名众包遥测 Cloudflare Worker + R2 模板（默认关闭）
 ├─ tools/colab_guard.py         # 本地非阻塞 Colab 巡检与增量备份守护工具
-├─ vendor/swb-core/             # Rust 底层模拟器与搜索引擎（MIT License，997 卡）
+├─ vendor/swb-core/             # Rust 底层模拟器与搜索引擎（MIT License，2.2.0 / 1,064 卡 / 1,382 规则）
 ├─ data/                        # 卡牌映射、S11 日文卡名表、题库与高分复盘数据
 ├─ models/                      # 模型评测报告与总表索引（.pt/.onnx 权重不入库）
 └─ tests/                       # 完整自动化回归测试套件
