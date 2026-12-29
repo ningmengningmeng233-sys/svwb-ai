@@ -1,6 +1,6 @@
 # SVWB-AI 模型权重与评测报告总表
 
-> 更新时间：2026-12-28 | 引擎卡池：`997 / 1024`（剩余 27 个槽位） | `models/` 当前磁盘体积：约 `476.17 MB`（`.pt`/`.onnx` 已由 `.gitignore` 排除，仅追踪 `eval_report.json` 与本索引）。
+> 更新时间：2026-12-29（波次 1C `swb-core 2.2.0` 2048 词表云端重训收官） | 引擎卡池：**`1,064 / 2,048`**（含 78 张 Set-10011，剩余 984 槽） | `.pt`/`.onnx` 已由 `.gitignore` 排除，仅追踪 `eval_report.json` 与本索引。
 >
 > 路由规则（见 `svwb_ai/brain/router.py`）：仅 `eval_report.json` 中 `passed=true` 的模型会挂载 ONNX 进入 `NetServer`；未通过门禁的模型自动保护胜率，降级为纯 Rust `Teacher` 搜索（`net_server=None`）。
 
@@ -8,7 +8,7 @@
 
 | 模型 ID | 归属 | 赛制/体系 | 晋级阶段 | CRN 胜率（候选 vs 纯搜） | 胜率差 | 战术 Top-1 | 斩杀（总/纯网） | 合法错误 | P95 延迟 | GPU / 备注 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `r_portal_orchis_s11` | Ace | 指定 S11 人偶鱼 | `stage_b` | `56.0% vs 44.0%` (n=50) | **`+12.0%`** | `55.8%` (120) | `100/100` (`6%`) | `0/1000` | `6.82ms` | T4，V5+Arena，`rotation_s11` |
+| `r_portal_orchis_s11` | Ace | 指定 S11 人偶鱼 | `stage_b` | `47.5% vs 35.0%` (n=200) | **`+12.5%`** | 专属题待建（非阻断） | `100/100` | `0/1000` | `4.96ms` | **L4 · `swb-core 2.2.0` 2048 词表全通关**（Student-t 95% CI `[+5.12%, +19.88%]`，5000 次 Bootstrap CI `[+6.50%, +18.50%]`） |
 | `r_witch_chimera2005_s11` | Ace | 指定 S11 #1 奇美拉土法 | `stage_b` | `46.0% vs 36.5%` (n=200) | **`+9.5%`** | 专属题待建（非阻断） | `100/100` (`70%`) | `0/1000` | `4.89ms` | L4，997 卡 V5+Arena，**部署模式 100 对 95% CI `[+2.35%, +16.65%]` 硬核通关** |
 | `u_rune_spellboost_std` | Meta | 无限 标准增幅法 | `stage_a` | `27.5% vs 15.0%` (n=40) | **`+12.5%`** | `63.3%` (120) | `100/100` (`40%`) | `0/1000` | `4.70ms` | L4，V4（非 Ace，靠余弦命中） |
 | `rune_experiment` | Ace | 无限 实验体土法 | — | `60.0% vs 40.0%` (n=40) | **`+10.0%`* | `62.5%` (40) | `100/100` (`68%`) | `0/1000` | `4.57ms` | T4，V2（对称纯搜基准 `50.0%`） |
@@ -53,7 +53,7 @@
 | 目录 | 架构配置 | 训练样本 | `best_val_loss` | 覆盖状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | `models/sparring_net/model.pt` | `256×4, h=8, V5 discrete` | `26,758` Teacher + `10,343` Arena (`25plus_meta`) | `1.5567` | **不含** 2026-12-27 新增 7 张 Set-10011 卡 |
-| `models/sparring_net_rotation_s11/model.pt` | `256×4, h=8, V5 discrete` | `38,257` Teacher + `24,882` Arena (`rotation_s11`) | `best_epoch=4` | **已于 2026-12-28 全量重建为 997 卡纯 S11 版本**（SHA-256 `dbf31e0e...`） |
+| `models/sparring_net_rotation_s11/model.pt` | `256×4, h=8, vocab=2048, dropout=0.15` | `20,282` Teacher + `29,032` 纯 2.2.0 Arena (`rotation_s11`) | `best_epoch=2` | **已于 2026-12-29 全量重建为 1,064 卡 / 2,048 词表纯 S11 版本**（SHA-256 `09e90577...`） |
 
 ## 6. 已归档历史评测报告（`models/_archive_reports/`）
 
@@ -65,3 +65,7 @@
 - `models/_archive_reports/u_rune_pure_spellboost_s11/eval_report_s11_full4x12_v5.json`（W4 4x12，`28% vs 28%`）
 - `models/_archive_reports/u_rune_pure_spellboost_s11/eval_report_s11_w6_hd.json`（W6 多变体，`22% vs 28%`）
 - `models/_archive_reports/u_rune_sword_spellboost/eval_report_v4_hold.json`（V4 保留报告，`57.5% vs 65.0%`）
+- `models/_archive_reports/r_witch_chimera2005_s11/eval_report_wave1c_v22_2048.json`（波次 1C 2048 词表 L4，`40.0% vs 35.0%` = `+5.0%`，CI `[-1.69%, +11.69%]` `insufficient_evidence`，保留既有 `+9.5%` 过审模型）
+- `models/_archive_reports/r_portal_af1950_s11/eval_report_wave1c_v22_2048.json`（波次 1C 2048 词表 L4，`67.5% vs 73.0%` = `-5.5%`，`stage_b_vs_a=83.0%`，门禁保护强纯搜索）
+- `models/_archive_reports/r_nightmare_cerb_s11/eval_report_wave1c_v22_2048.json`（波次 1C 2048 词表 T4 60轮 PPO，`66.7% vs 70.0%` = `-3.3%`，`stage_b_vs_a=86.0%`，门禁保护强纯搜索）
+- `models/_archive_reports/r_elf_dd_s11/eval_report_wave1c_v22_2048.json`（波次 1C 2048 词表 T4 50轮 PPO，`31.7% vs 33.3%` = `-1.7%`，`stage_b_vs_a=54.0%`，门禁保护纯搜索）
