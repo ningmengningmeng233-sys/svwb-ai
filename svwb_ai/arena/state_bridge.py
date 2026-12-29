@@ -2346,15 +2346,15 @@ def _extract_subchoice_indices(
         tgt = (d.get("option") or {}).get("target") or {}
         tgt_slot = _as_strict_int(tgt.get("slot")) if isinstance(tgt, dict) else None
         if ckind == "fusion":
-            if isinstance(tgt, dict) and tgt.get("zone") == "hand" and tgt_slot is not None:
+            # SV AiRENA 中 Fuse 的主素材槽位映射到 legalAction.target，而非 choices；
+            # choices 为追加素材/确认的 0 起始相对选项，绝不能把手牌槽位 tgt_slot 塞进 chosen_indices。
+            if (
+                fusion_target_slot is None
+                and isinstance(tgt, dict)
+                and tgt.get("zone") == "hand"
+                and tgt_slot is not None
+            ):
                 fusion_target_slot = tgt_slot
-            # 当服务端对融合动作同步要求 choices（如多素材/指定手牌融合）时，将素材槽位或选项索引映射至对应层级
-            if norm.levels and len(chosen_indices) < norm.depth:
-                lvl_allowed = norm.levels[len(chosen_indices)]
-                if tgt_slot is not None and tgt_slot in lvl_allowed:
-                    chosen_indices.append(int(tgt_slot))
-                elif isinstance(oi, int) and not isinstance(oi, bool) and oi in lvl_allowed:
-                    chosen_indices.append(int(oi))
         elif isinstance(oi, int) and not isinstance(oi, bool):
             if norm.levels and len(chosen_indices) < norm.depth:
                 lvl_allowed = norm.levels[len(chosen_indices)]
@@ -2385,14 +2385,12 @@ def _extract_subchoice_indices(
         candidates: list[tuple[int, int]] = []
         for a in sub_legal:
             d = _describe_action_dict(sim, a)
-            if d.get("choice_kind") in ("confirm", "cancel"):
+            if d.get("choice_kind") in ("confirm", "cancel", "fusion"):
                 continue
             oi = d.get("option_index")
             tgt = (d.get("option") or {}).get("target") or {}
             tgt_slot = _as_strict_int(tgt.get("slot")) if isinstance(tgt, dict) else None
-            if d.get("choice_kind") == "fusion" and tgt_slot is not None and tgt_slot in lvl_allowed:
-                candidates.append((a, int(tgt_slot)))
-            elif isinstance(oi, int) and not isinstance(oi, bool) and oi in lvl_allowed:
+            if isinstance(oi, int) and not isinstance(oi, bool) and oi in lvl_allowed:
                 candidates.append((a, int(oi)))
             elif tgt_slot is not None and tgt_slot in lvl_allowed:
                 candidates.append((a, int(tgt_slot)))
@@ -2810,14 +2808,18 @@ def map_swb_action_to_arena_submit(
 
                 for la in ordered_fuse:
                     try:
-                        sub_notes = []
-                        sub_choices, _ = _extract_subchoice_indices(
-                            game, aid, follow_up_actions, la.get("choices"), notes_out=sub_notes
-                        )
-                        req = _safe_format(la, override_choices=sub_choices)
+                        raw_fuse_choices = la.get("choices")
+                        fuse_norm = _normalize_legal_choices(raw_fuse_choices)
+                        if not fuse_norm.valid:
+                            raise ValueError(f"无法解析 Fuse legalAction.choices ({fuse_norm.error_reason})")
+                        # SV AiRENA 协议：Fuse 的 target 已指定主素材槽位，
+                        # choices（如 [0, 1, 2, 3]）为追加融合素材/确认的相对选项，0=确认单素材融合；
+                        # 发送手牌槽位（如 [1]/[2]）且缺少终止选择会触发 400 invalid_choices。
+                        fuse_override: list[int] | None = None
+                        if len(fuse_norm.levels) == 1 and 0 in fuse_norm.levels[0]:
+                            fuse_override = [0]
+                        req = _safe_format(la, override_choices=fuse_override)
                         if req is not None:
-                            for note in sub_notes:
-                                _note_fallback(note)
                             return req
                     except ValueError as exc:
                         _note_fallback(f"fuse_choices_unmappable:{exc}")

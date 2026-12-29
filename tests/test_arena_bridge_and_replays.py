@@ -1249,3 +1249,118 @@ def test_unknown_card_three_layer_defense_and_telemetry(tmp_path):
     assert {99991110, 99992210, 99993110, 99994210, 99995310}.issubset(bridge.unknown_cards_seen.keys())
     lines = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert {int(r["card_id"]) for r in lines} >= {99991110, 99992210, 99993110, 99994210, 99995310}
+
+
+def test_fuse_action_sends_confirm_zero_instead_of_hand_slot_choices():
+    """实盘回归：SV AiRENA Fuse 的 target 已指定主素材槽位，choices=[0,1,2,3] 必须发 [0] 确认单素材融合，绝不把 target 手牌槽位写入 choices 触发 400 invalid_choices。"""
+    swb_core.load_bundle(str(BUNDLE_PATH))
+    spec = {
+        "turn": 7,
+        "first": 0,
+        "me": {
+            "class_id": 7,
+            "hp": 18,
+            "pp": 5,
+            "max_pp": 5,
+            "turns_started": 4,
+            "hand": [
+                11074120,  # 0: ディメンションストレンジャー
+                90001210,  # 1: 神域の物証 (target=1)
+                90001210,  # 2: 神域の物証
+                90001210,  # 3: 神域の物証
+                10874120,  # 4: アナタの先輩・エース
+                90071110,  # 5: 操り人形
+                90071110,  # 6: 操り人形
+                11074110,  # 7: 人滅の三悪・ランペイジ (index=7)
+                90001210,  # 8: 神域の物証
+            ],
+            "deck": [10071110] * 20,
+            "board": [],
+        },
+        "opp": {
+            "class_id": 3,
+            "hp": 18,
+            "pp": 5,
+            "max_pp": 5,
+            "turns_started": 4,
+            "hand_count": 4,
+            "deck": [10031110] * 20,
+            "board": [],
+        },
+    }
+    game = swb_core.live_build(json.dumps(spec))
+    fuse_aid = next(a for a in game.legal_actions() if 79 <= a < 106 and (a - 79) // 3 == 7)
+    legal_actions = [
+        {
+            "actionType": "move",
+            "moveKind": "Fuse",
+            "index": 7,
+            "cardId": 11074110,
+            "target": 1,
+            "targetCardId": 90001210,
+            "choices": [0, 1, 2, 3],
+            "label": "人滅の三悪・ランペイジに神域の物証を融合",
+        },
+        {
+            "actionType": "move",
+            "moveKind": "Fuse",
+            "index": 7,
+            "cardId": 11074110,
+            "target": 2,
+            "targetCardId": 90001210,
+            "choices": [0, 1, 2, 3],
+            "label": "人滅の三悪・ランペイジに神域の物証を融合",
+        },
+        {"actionType": "end_turn", "moveKind": None, "index": None, "cardId": None, "target": None, "targetCardId": None, "choices": None, "label": "ターン終了"},
+    ]
+    state_resp = {"seq": 57, "legalActions": legal_actions}
+
+    # 1. 有 follow_up_actions 选择槽位 1（choice action 45）时：target=1 且 choices=[0]，零 fallback
+    fb_1: list[str] = []
+    req_1 = map_swb_action_to_arena_submit(
+        game,
+        fuse_aid,
+        legal_actions,
+        state_resp,
+        follow_up_actions=[45],
+        fallback_reason_out=fb_1,
+    )
+    assert req_1["moveKind"] == "Fuse"
+    assert req_1["index"] == 7
+    assert req_1["target"] == 1
+    assert req_1["choices"] == [0]
+    assert fb_1 == []
+
+    # 2. 无 follow_up_actions 时（经 1-ply 择优）：同样必须发 choices=[0]，不得误发 [1]/[2]
+    fb_2: list[str] = []
+    req_2 = map_swb_action_to_arena_submit(
+        game,
+        fuse_aid,
+        legal_actions,
+        state_resp,
+        follow_up_actions=None,
+        fallback_reason_out=fb_2,
+    )
+    assert req_2["moveKind"] == "Fuse"
+    assert req_2["choices"] == [0]
+    assert fb_2 == []
+
+    # 3. 当仅剩 1 张可融合素材、服务端 choices=None 时，提交请求不得携带冗余 choices 字段
+    la_no_choices = [
+        dict(legal_actions[0], choices=None),
+        legal_actions[-1],
+    ]
+    fb_3: list[str] = []
+    req_3 = map_swb_action_to_arena_submit(
+        game,
+        fuse_aid,
+        la_no_choices,
+        {"seq": 58, "legalActions": la_no_choices},
+        follow_up_actions=[45],
+        fallback_reason_out=fb_3,
+    )
+    assert req_3["moveKind"] == "Fuse"
+    assert req_3["target"] == 1
+    assert "choices" not in req_3
+    assert fb_3 == []
+
