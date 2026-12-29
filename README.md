@@ -28,8 +28,8 @@
   - 连接池幂等分级重试、断点续打连战编排（`svwb_ai.arena.series`）、4-bit 换牌位掩码映射、日文片假名纹章自动识别（含 233 张 S11 日文卡名表 `data/arena_jp_card_names.json`）、三层未知卡防御与全明牌复盘采集器（`arena_s11_replays.npz`，300 局 27,562 条高分样本）。
 - **V5 强化学习训练与严苛统计门禁（`svwb_ai/rl/`, `svwb_ai/colab_pipeline/`）**：
   - `EntityActionNet`（支持离散手牌费用/魔力增幅/可用性嵌入）、Teacher + Arena 混合蒸馏、PPO / Hard-PFSP 联赛、阶段级 SHA-256 原子断点续训（`--resume`）、五道门禁（含部署级配对 CRN 95% Student-t 置信区间统计检验，拒绝 0 增益放行）。
-- **本地只读参谋工具与 Web 控制台（`svwb_ai/{observer,overlay,actuator,missions,web}/`）**：
-  - 外部只读内存感知、本地 `MasterMemory` 解析、Windows 置顶穿透参谋悬浮窗、本地 `127.0.0.1:8765` Web 控制台及远程大脑 HTTP API。
+- **SVWB Studio 本地 7 页 Web 控制台与只读参谋工具（`svwb_ai/{observer,overlay,actuator,missions,web}/`）**：
+  - 零构建依赖的 **SVWB Studio** 七大工作台（总览与进度、模型与策略门禁、AiRENA 实战演练与三级安全锁、中文战报复盘、997/1024 卡牌与引擎检索、离线人机试炼、每日任务与刷宝箱托管），内置四重防跨站门禁（Host / Origin / JSON Content-Type / `X-Studio-CSRF`）、内存态脱敏 API Key 与服务退出自动回收子进程；同时提供外部只读内存感知、本地 `MasterMemory` 解析、Windows 置顶穿透参谋悬浮窗及远程大脑 HTTP API。
 
 ## 实盘与评测参考（2026-12-28）
 
@@ -100,7 +100,13 @@ cargo test --manifest-path vendor/swb-core/Cargo.toml --locked
 cargo test --manifest-path vendor/swb-core/Cargo.toml --locked --features python-numpy
 ```
 
-### 4. SV AiRENA 实战与训练
+### 4. 启动 SVWB Studio 本地控制台
+```bash
+# 启动本地 7 工作台 Web 控制台（默认 http://127.0.0.1:8765，若 8765 被占用可改 --port 8766）
+python -m svwb_ai.web.server --host 127.0.0.1 --port 8765
+```
+
+### 5. SV AiRENA 实战与训练
 ```bash
 # 演练单帧（零写入）
 python -m svwb_ai.arena.live_bot --deck-id r_portal_af1950_s11 --dry-run

@@ -3,12 +3,21 @@
     matchId: null,
     customMyDeckCode: null,
     lastAdvice: null,
+    lastLegal: [],
     busy: false,
     actuatorEnabled: false,
-    activeTab: "arena",
   };
 
   const el = (id) => document.getElementById(id);
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   async function api(url, method = "GET", payload = null) {
     const opts = { method, headers: {} };
@@ -25,6 +34,7 @@
   }
 
   function renderBoard(container, cards, isOpp) {
+    if (!container) return;
     container.innerHTML = "";
     for (let i = 0; i < 5; i++) {
       const card = cards[i];
@@ -45,12 +55,17 @@
         : `${card.atk ?? 0} / ${card.hp ?? 0}`;
 
       const kws = (card.keywords || []).slice(0, 3).join("·") || (isOpp ? "敌方单位" : "我方单位");
+      const safeName = escapeHtml(card.name);
+      const safeKws = escapeHtml(kws);
+      const safeCost = escapeHtml(card.cost);
+      const safeStats = escapeHtml(statsText);
+
       box.innerHTML = `
-        <div class="card-title" title="${card.name}">${card.name}</div>
-        <div class="kw-line">${kws}</div>
+        <div class="card-title" title="${safeName}">${safeName}</div>
+        <div class="kw-line" title="${safeKws}">${safeKws}</div>
         <div class="card-stats">
-          <span class="cost-chip">${card.cost}费</span>
-          <span class="atk-hp">${statsText}</span>
+          <span class="cost-chip">${safeCost}费</span>
+          <span class="atk-hp">${safeStats}</span>
         </div>
       `;
       container.appendChild(box);
@@ -59,21 +74,30 @@
 
   function renderHand(cards) {
     const box = el("myHand");
+    if (!box) return;
     box.innerHTML = "";
     if (!cards.length) {
-      box.innerHTML = '<div class="muted">当前无手牌</div>';
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "当前无手牌";
+      box.appendChild(empty);
       return;
     }
     cards.forEach((c, idx) => {
       const item = document.createElement("div");
       item.className = "hand-card";
       const statStr = c.card_type === "随从" ? `${c.attack ?? 0}/${c.life ?? 0}` : c.card_type;
+      const safeName = escapeHtml(c.name);
+      const safeKws = escapeHtml((c.keywords || []).slice(0, 2).join("·") || c.card_type);
+      const safeCost = escapeHtml(c.cost);
+      const safeStat = escapeHtml(statStr);
+
       item.innerHTML = `
-        <div class="card-title" title="${c.name}">#${idx + 1} ${c.name}</div>
-        <div class="kw-line">${(c.keywords || []).slice(0, 2).join("·") || c.card_type}</div>
+        <div class="card-title" title="${safeName}">#${idx + 1} ${safeName}</div>
+        <div class="kw-line" title="${safeKws}">${safeKws}</div>
         <div class="card-stats">
-          <span class="cost-chip">${c.cost}费</span>
-          <span class="atk-hp">${statStr}</span>
+          <span class="cost-chip">${safeCost}费</span>
+          <span class="atk-hp">${safeStat}</span>
         </div>
       `;
       box.appendChild(item);
@@ -82,14 +106,18 @@
 
   function renderLegalActions(actionsCn, recommendedAction) {
     const box = el("legalActions");
+    if (!box) return;
     box.innerHTML = "";
     if (!actionsCn.length) {
-      box.innerHTML = '<div class="muted">当前无可执行动作</div>';
-      el("btnEndTurn").disabled = true;
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "当前无可执行动作";
+      box.appendChild(empty);
+      if (el("btnEndTurn")) el("btnEndTurn").disabled = true;
       return;
     }
     const hasEndTurn = actionsCn.some((a) => a.action_id === 0);
-    el("btnEndTurn").disabled = !hasEndTurn || state.busy;
+    if (el("btnEndTurn")) el("btnEndTurn").disabled = !hasEndTurn || state.busy;
 
     actionsCn.forEach((act) => {
       const btn = document.createElement("button");
@@ -107,6 +135,7 @@
 
   function renderLogs(logs) {
     const box = el("matchLogs");
+    if (!box) return;
     box.innerHTML = "";
     (logs || []).slice().reverse().forEach((line) => {
       const row = document.createElement("div");
@@ -129,11 +158,14 @@
     const stepsBox = el("aiStepsList");
     stepsBox.innerHTML = "";
     if (!advice.steps_cn || !advice.steps_cn.length) {
-      stepsBox.innerHTML = '<li class="muted">暂无推荐动作</li>';
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.textContent = "暂无推荐动作";
+      stepsBox.appendChild(li);
     } else {
       advice.steps_cn.forEach((s) => {
         const li = document.createElement("li");
-        li.textContent = `${s.text_cn} (估值 ${Number(s.q_value).toFixed(2)})`;
+        li.textContent = `${s.text_cn}（估值 ${Number(s.q_value).toFixed(2)}）`;
         stepsBox.appendChild(li);
       });
     }
@@ -141,14 +173,17 @@
     const archBox = el("oppArchList");
     archBox.innerHTML = "";
     if (!advice.opp_top_archetypes || !advice.opp_top_archetypes.length) {
-      archBox.innerHTML = '<div class="muted">尚无同职业构筑参照</div>';
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "尚无同职业构筑参照";
+      archBox.appendChild(empty);
     } else {
       advice.opp_top_archetypes.forEach((a) => {
-        const p = Math.round((a.prob || 0) * 100);
+        const p = Math.max(0, Math.min(100, Math.round((a.prob || 0) * 100)));
         const row = document.createElement("div");
         row.className = "arch-row";
         row.innerHTML = `
-          <div class="arch-meta"><span>${a.name}</span><b>${p}%</b></div>
+          <div class="arch-meta"><span>${escapeHtml(a.name)}</span><b>${p}%</b></div>
           <div class="arch-bar-track"><div class="arch-bar-fill" style="width:${p}%"></div></div>
         `;
         archBox.appendChild(row);
@@ -158,7 +193,10 @@
     const warnBox = el("oppWarningsList");
     warnBox.innerHTML = "";
     if (!advice.opp_warnings_cn || !advice.opp_warnings_cn.length) {
-      warnBox.innerHTML = '<li class="muted">暂无高费威胁预警</li>';
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.textContent = "暂无高费威胁预警";
+      warnBox.appendChild(li);
     } else {
       advice.opp_warnings_cn.forEach((w) => {
         const li = document.createElement("li");
@@ -192,7 +230,7 @@
     el("oppSevo").textContent = opp.super_evo ?? "--";
 
     if (st.terminated) {
-      const winText = st.winner === 0 ? "🎉 对局胜利！" : "💀 对局失败";
+      const winText = st.winner === 0 ? "对局胜利" : "对局失败";
       el("turnBadge").textContent = "已结束";
       el("phaseBanner").textContent = winText;
     } else {
@@ -217,10 +255,6 @@
         time_budget_ms: 1200,
       });
       renderAdvisor(advice);
-      // 刷新高亮推荐动作
-      const buttons = el("legalActions").querySelectorAll(".action-btn");
-      buttons.forEach((btn) => btn.classList.remove("recommended"));
-      // 重新拉取当前合法按钮文本匹配高亮
       if (state.lastLegal) {
         renderLegalActions(state.lastLegal, advice.recommended_action);
       }
@@ -252,6 +286,9 @@
       el("phaseBanner").textContent = `开局失败：${err.message}`;
     } finally {
       state.busy = false;
+      if (state.lastLegal && state.lastLegal.length) {
+        renderLegalActions(state.lastLegal, state.lastAdvice?.recommended_action);
+      }
     }
   }
 
@@ -274,6 +311,9 @@
       el("phaseBanner").textContent = `执行动作失败：${err.message}`;
     } finally {
       state.busy = false;
+      if (state.lastLegal && state.lastLegal.length) {
+        renderLegalActions(state.lastLegal, state.lastAdvice?.recommended_action);
+      }
     }
   }
 
@@ -327,6 +367,7 @@
     const status = await api("/api/status");
     const mySel = el("myDeckSelect");
     const oppSel = el("oppDeckSelect");
+    if (!mySel || !oppSel) return;
     mySel.innerHTML = "";
     oppSel.innerHTML = "";
 
@@ -336,7 +377,7 @@
       (status.ace_decks || []).forEach((d) => {
         const opt = document.createElement("option");
         opt.value = d.id;
-        opt.textContent = `★ ${d.name}`;
+        opt.textContent = `[专精] ${d.name}`;
         grpAce.appendChild(opt);
       });
       sel.appendChild(grpAce);
@@ -358,22 +399,11 @@
     renderActuator(status.actuator);
   }
 
-  function switchTab(tabName) {
-    state.activeTab = tabName;
-    const isMissions = tabName === "missions";
-    el("tabBtnArena").classList.toggle("active", !isMissions);
-    el("tabBtnMissions").classList.toggle("active", isMissions);
-    el("arenaTab").classList.toggle("hidden", isMissions);
-    el("missionsTab").classList.toggle("hidden", !isMissions);
-    if (isMissions) {
-      loadMissionsPanel();
-    }
-  }
-
   function setMissionsUiState(uiState, message) {
     const strip = el("missionsStateStrip");
     const badge = el("missionsStateBadge");
     const text = el("missionsStateText");
+    if (!strip || !badge || !text) return;
     strip.className = `state-strip state-${uiState}`;
     const badgeLabels = {
       loading: "加载中",
@@ -384,11 +414,11 @@
     badge.textContent = badgeLabels[uiState] || "待同步";
     text.textContent = message || "";
 
-    el("missionsLoadingCard").classList.toggle("hidden", uiState !== "loading");
-    el("missionsErrorCard").classList.toggle("hidden", uiState !== "error");
-    el("missionsEmptyCard").classList.toggle("hidden", uiState !== "empty");
-    el("missionsTableWrap").classList.toggle("hidden", uiState !== "normal");
-    if (uiState === "error") {
+    el("missionsLoadingCard")?.classList.toggle("hidden", uiState !== "loading");
+    el("missionsErrorCard")?.classList.toggle("hidden", uiState !== "error");
+    el("missionsEmptyCard")?.classList.toggle("hidden", uiState !== "empty");
+    el("missionsTableWrap")?.classList.toggle("hidden", uiState !== "normal");
+    if (uiState === "error" && el("missionsErrorMsg")) {
       el("missionsErrorMsg").textContent = message || "未知异常";
     }
   }
@@ -436,7 +466,7 @@
 
       const tdProg = document.createElement("td");
       const progDiv = document.createElement("div");
-      progDiv.className = "mission-progress-text";
+      progDiv.className = "mission-progress-text tabular-nums";
       progDiv.textContent = `${progress} / ${require}`;
       const trackDiv = document.createElement("div");
       trackDiv.className = "progress-track";
@@ -535,7 +565,10 @@
     const box = el("liveDecksList");
     box.innerHTML = "";
     if (!decks.length) {
-      box.innerHTML = '<div class="muted">暂无大厅卡组缓存</div>';
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "暂无大厅卡组缓存";
+      box.appendChild(empty);
       return;
     }
     const activeId = data.active_deck ? data.active_deck.deck_id : null;
@@ -559,7 +592,7 @@
       leftDiv.appendChild(metaDiv);
 
       const badgeSpan = document.createElement("span");
-      badgeSpan.className = `badge ${activeId === d.deck_id ? "badge-me" : ""}`;
+      badgeSpan.className = `badge ${activeId === d.deck_id ? "badge-me" : "pill-neutral"}`;
       badgeSpan.textContent = activeId === d.deck_id ? "当前识别" : tag;
 
       card.appendChild(leftDiv);
@@ -638,21 +671,21 @@
     }
   }
 
-  el("btnToggleImport").addEventListener("click", () => {
-    el("importDrawer").classList.toggle("hidden");
+  el("btnToggleImport")?.addEventListener("click", () => {
+    el("importDrawer")?.classList.toggle("hidden");
   });
-  el("btnCloseImport").addEventListener("click", () => {
-    el("importDrawer").classList.add("hidden");
+  el("btnCloseImport")?.addEventListener("click", () => {
+    el("importDrawer")?.classList.add("hidden");
   });
 
-  el("btnParseDeck").addEventListener("click", async () => {
+  el("btnParseDeck")?.addEventListener("click", async () => {
     const code = el("deckCodeInput").value.trim();
     const summary = el("importSummary");
     try {
       const res = await api("/api/decks/import", "POST", { deck_code: code });
       if (res.valid) {
         summary.textContent = `解析成功：${res.class_name}（${res.cards.length} 张）` +
-          (res.matched_ace ? ` · 命中专精模型【${res.matched_ace}】(相似度 ${(res.similarity * 100).toFixed(1)}%)` : " · 将使用启发式搜索");
+          (res.matched_ace ? ` · 命中专精模型【${res.matched_ace}】（相似度 ${(res.similarity * 100).toFixed(1)}%）` : " · 将使用启发式搜索");
         el("btnApplyMyDeck").disabled = false;
       } else {
         summary.textContent = `构筑校验未通过：${(res.errors || []).join("；")}`;
@@ -664,41 +697,46 @@
     }
   });
 
-  el("btnApplyMyDeck").addEventListener("click", () => {
+  el("btnApplyMyDeck")?.addEventListener("click", () => {
     state.customMyDeckCode = el("deckCodeInput").value.trim();
-    el("importDrawer").classList.add("hidden");
+    el("importDrawer")?.classList.add("hidden");
     startNewMatch();
   });
 
-  el("myDeckSelect").addEventListener("change", () => {
+  el("myDeckSelect")?.addEventListener("change", () => {
     state.customMyDeckCode = null;
   });
 
-  el("btnNewMatch").addEventListener("click", startNewMatch);
-  el("btnAiAnalyze").addEventListener("click", runAiAnalyze);
-  el("btnEndTurn").addEventListener("click", () => stepAction(0));
-  el("btnExecAiStep").addEventListener("click", () => {
+  el("btnNewMatch")?.addEventListener("click", startNewMatch);
+  el("btnAiAnalyze")?.addEventListener("click", runAiAnalyze);
+  el("btnEndTurn")?.addEventListener("click", () => stepAction(0));
+  el("btnExecAiStep")?.addEventListener("click", () => {
     if (state.lastAdvice && state.lastAdvice.recommended_action !== undefined) {
       stepAction(state.lastAdvice.recommended_action);
     }
   });
-  el("actuatorRiskAck").addEventListener("change", () => {
+  el("actuatorRiskAck")?.addEventListener("change", () => {
     if (!state.actuatorEnabled) {
       el("btnToggleActuator").disabled = !el("actuatorRiskAck").checked;
     }
   });
-  el("btnSaveActuatorCfg").addEventListener("click", () => saveActuatorConfig(null));
-  el("btnToggleActuator").addEventListener("click", () => saveActuatorConfig(!state.actuatorEnabled));
+  el("btnSaveActuatorCfg")?.addEventListener("click", () => saveActuatorConfig(null));
+  el("btnToggleActuator")?.addEventListener("click", () => saveActuatorConfig(!state.actuatorEnabled));
 
-  el("tabBtnArena").addEventListener("click", () => switchTab("arena"));
-  el("tabBtnMissions").addEventListener("click", () => switchTab("missions"));
-  el("btnRefreshMissions").addEventListener("click", loadMissionsPanel);
-  el("btnPlanMissions").addEventListener("click", planMissions);
-  el("btnSaveMissionsCfg").addEventListener("click", () => saveMissionsConfig());
-  el("btnResetGuard").addEventListener("click", () => saveMissionsConfig({ reset_guard: true }));
-  el("btnTestRemoteBrain").addEventListener("click", probeRemoteBrain);
+  el("btnRefreshMissions")?.addEventListener("click", loadMissionsPanel);
+  el("btnPlanMissions")?.addEventListener("click", planMissions);
+  el("btnSaveMissionsCfg")?.addEventListener("click", () => saveMissionsConfig());
+  el("btnResetGuard")?.addEventListener("click", () => saveMissionsConfig({ reset_guard: true }));
+  el("btnTestRemoteBrain")?.addEventListener("click", probeRemoteBrain);
+
+  window.SVWBWorkbench = {
+    loadMissionsPanel,
+    initStatus,
+  };
 
   initStatus().catch((err) => {
-    el("phaseBanner").textContent = `初始化失败：${err.message}`;
+    if (el("phaseBanner")) {
+      el("phaseBanner").textContent = `初始化失败：${err.message}`;
+    }
   });
 })();

@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 from svwb_ai.arena.client import (
     DEFAULT_ARENA_BASE_URL,
@@ -173,13 +173,62 @@ class ArenaGameResult:
     recommended_action_preview: dict[str, Any] | None = None
 
 
+@runtime_checkable
+class ArenaGameClientProtocol(Protocol):
+    """对局阶段最小客户端协议（真实 `SvAiArenaClient` 与离线演练 Mock 均满足）。"""
+
+    def get_game_state(
+        self,
+        game_id: str,
+        *,
+        after_seq: int | None = None,
+        wait_seconds: int | None = None,
+    ) -> dict[str, Any]: ...
+
+    def submit_action(
+        self,
+        game_id: str,
+        *,
+        expected_seq: int,
+        action_type: str,
+        return_indices: list[int] | None = None,
+        move_kind: str | None = None,
+        index: int | None = None,
+        card_id: int | None = None,
+        target: Any = None,
+        target_card_id: int | None = None,
+        choices: Any = None,
+    ) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class BrainRouterProtocol(Protocol):
+    """决策路由器最小协议（真实 `BrainRouter` 与离线演练路由器均满足）。"""
+
+    def reset_game(self, game_id: str | None = None) -> None: ...
+
+    def decide(
+        self,
+        *,
+        game: Any,
+        my_deck_cards: list[int],
+        my_class: int,
+        opp_class: int,
+        opp_revealed: dict[int, int],
+        time_budget_ms: int = 500,
+        opp_class_confident: bool = True,
+        live_spec: dict[str, Any] | None = None,
+        game_id: str | None = None,
+    ) -> BrainDecision: ...
+
+
 class ArenaLiveBot:
     """连接 `SvAiArenaClient`、`ArenaStateBridge` 与 `BrainRouter` 的实战对战智能体。"""
 
     def __init__(
         self,
-        client: SvAiArenaClient,
-        router: BrainRouter | None = None,
+        client: SvAiArenaClient | ArenaGameClientProtocol,
+        router: BrainRouter | BrainRouterProtocol | None = None,
         deck_cards: list[int] | None = None,
         *,
         own_class: int | None = None,

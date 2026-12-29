@@ -689,6 +689,12 @@ def main(argv: list[str] | None = None) -> int:
         failure_threshold=max(1, int(args.max_consecutive_failures)),
         max_consecutive_failures=max(1, int(args.max_consecutive_failures)),
     )
+    room_key = (
+        str(args.room_key).strip()
+        if args.room_key
+        else (os.environ.get("SV_ARENA_ROOM_KEY") or "").strip()
+    ) or None
+
     try:
         summary = run_series(
             client=client,
@@ -699,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
             agent_index=args.agent_index,
             deck_id=args.deck_id,
             initial_game_id=args.game_id,
-            room_key=args.room_key,
+            room_key=room_key,
             dry_run=args.dry_run,
             breaker=breaker,
         )

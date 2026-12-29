@@ -15,8 +15,8 @@ from pathlib import Path
 import secrets
 import threading
 import time
-from typing import Any, Literal, Mapping, TypedDict
-from urllib.parse import urlparse
+from typing import Any, Callable, Literal, Mapping, TypedDict
+from urllib.parse import parse_qs, urlparse
 import uuid
 
 from svwb_ai import swb_core
@@ -41,6 +41,7 @@ from svwb_ai.missions.scheduler import MissionScheduler
 from svwb_ai.observer.ledger import MatchLedger
 from svwb_ai.overlay.view_model import MissionOverlayInfo
 from svwb_ai.rl import ensure_bundle_loaded
+from svwb_ai.web.studio_api import StudioService
 
 _LOGGER = logging.getLogger(__name__)
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -98,6 +99,7 @@ class WorkbenchState:
         normalizer: CardNormalizer | None = None,
         actuator: ActuatorController | None = None,
         ledger: MatchLedger | None = None,
+        studio: StudioService | None = None,
     ) -> None:
         ensure_bundle_loaded()
         self._norm = normalizer or CardNormalizer.default()
@@ -145,6 +147,32 @@ class WorkbenchState:
             "updated_at": 0.0,
         }
         self._load_disk_deck_cache_once()
+        self._studio_csrf_token: str = secrets.token_urlsafe(32)
+        self._studio = studio or StudioService(
+            router=self._router,
+            registry=self._reg,
+            normalizer=self._norm,
+        )
+
+    @property
+    def studio(self) -> StudioService:
+        """返回挂载在试炼台状态上的 SVWB Studio 控制台服务单例。"""
+        return self._studio
+
+    @property
+    def studio_csrf_token(self) -> str:
+        """返回当前服务实例的 SVWB Studio 写接口 CSRF 防护令牌。"""
+        return self._studio_csrf_token
+
+    def verify_studio_csrf(self, supplied: str) -> bool:
+        tok = str(supplied or "").strip()
+        if not tok:
+            return False
+        return secrets.compare_digest(tok, self._studio_csrf_token)
+
+    def shutdown(self) -> None:
+        """回收挂载的 Studio 后台子进程并清理内存敏感状态。"""
+        self._studio.shutdown()
 
     def _load_disk_deck_cache_once(self) -> None:
         if self._disk_cache_checked:
@@ -1079,7 +1107,71 @@ class WorkbenchState:
         }
 
 
-def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
+def _query_param(qs: dict[str, list[str]], key: str, default: str = "") -> str:
+    vals = qs.get(key)
+    return vals[0] if vals else default
+
+
+def _parse_host_header(raw_host: str) -> tuple[str, int | None]:
+    cleaned = str(raw_host or "").strip()
+    if not cleaned:
+        return "", None
+    parsed = urlparse(f"http://{cleaned}")
+    host = (parsed.hostname or "").strip().lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return "", None
+    return host, port
+
+
+StudioGetHandler = Callable[[dict[str, list[str]]], Mapping[str, object]]
+StudioPostHandler = Callable[[dict[str, Any]], Mapping[str, object]]
+
+
+def _make_handler(
+    state: WorkbenchState,
+    *,
+    bound_host: str = "127.0.0.1",
+) -> type[BaseHTTPRequestHandler]:
+    allowed_hosts: set[str] = set(_LOOPBACK_HOSTS)
+    norm_bound = str(bound_host or "").strip().lower()
+    if norm_bound and norm_bound not in ("0.0.0.0", "::", "*"):
+        allowed_hosts.add(norm_bound)
+
+    studio_data = state.studio.data
+    studio_jobs = state.studio.jobs
+
+    studio_get_routes: dict[str, StudioGetHandler] = {
+        "/api/studio/overview": lambda _qs: state.studio.get_overview(),
+        "/api/studio/models": lambda _qs: studio_data.get_models(),
+        "/api/studio/airena/state": lambda _qs: studio_jobs.get_airena_state(),
+        "/api/studio/replays": lambda qs: studio_data.get_replays(
+            deck_id=_query_param(qs, "deck_id"),
+            result=_query_param(qs, "result"),
+            q=_query_param(qs, "q"),
+        ),
+        "/api/studio/replays/detail": lambda qs: studio_data.get_replay_detail(
+            game_id=_query_param(qs, "game_id"),
+            source_file=_query_param(qs, "source_file"),
+        ),
+        "/api/studio/engine": lambda _qs: studio_data.get_engine_overview(),
+        "/api/studio/engine/cards": lambda qs: studio_data.search_engine_cards(
+            q=_query_param(qs, "q"),
+            class_id=_query_param(qs, "class_id"),
+            set_id=_query_param(qs, "set_id"),
+            limit=_query_param(qs, "limit", "80"),
+        ),
+    }
+
+    studio_post_routes: dict[str, StudioPostHandler] = {
+        "/api/studio/airena/locks": lambda p: studio_jobs.update_airena_locks(p),
+        "/api/studio/airena/preflight": lambda p: studio_jobs.run_airena_preflight(p),
+        "/api/studio/airena/drill": lambda p: studio_jobs.run_airena_drill(p),
+        "/api/studio/airena/start": lambda p: studio_jobs.start_airena_job(p),
+        "/api/studio/airena/stop": lambda p: studio_jobs.stop_airena_job(p),
+    }
+
     class WorkbenchHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -1087,12 +1179,13 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             # 保持测试与控制台输出整洁
             return
 
-        def _send_json(self, status: int, body: dict[str, Any]) -> None:
+        def _send_json(self, status: int, body: Mapping[str, object]) -> None:
             raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -1112,6 +1205,27 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", mime or "application/octet-stream")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_index_html(self, path: Path) -> None:
+            if not path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "首页资源不存在"})
+                return
+            html = path.read_text(encoding="utf-8")
+            meta_tag = f'<meta name="svwb-studio-csrf" content="{state.studio_csrf_token}" />\n</head>'
+            if "</head>" in html:
+                html = html.replace("</head>", meta_tag, 1)
+            else:
+                html = meta_tag + html
+            raw = html.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -1148,11 +1262,82 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             )
             return False
 
+        def _require_allowed_host(self) -> bool:
+            """校验 Host 请求头属于回环或本机绑定白名单，防止 DNS Rebinding 攻击。"""
+            raw_host = str(self.headers.get("Host") or "").strip()
+            host_name, _ = _parse_host_header(raw_host)
+            if host_name and host_name in allowed_hosts:
+                return True
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "非法的 Host 请求头（仅允许回环地址访问 Studio 接口）"},
+            )
+            return False
+
+        def _require_studio_post_guards(self) -> bool:
+            """对 /api/studio/* 写接口强制执行 Host + Origin + Content-Type + X-Studio-CSRF 四重防跨站门禁。"""
+            if not self._require_allowed_host():
+                return False
+
+            sec_fetch_site = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "拒绝跨站请求（Sec-Fetch-Site 校验未通过）"},
+                )
+                return False
+
+            origin_hdr = str(self.headers.get("Origin") or "").strip()
+            if origin_hdr:
+                parsed_origin = urlparse(origin_hdr)
+                orig_host = (parsed_origin.hostname or "").strip().lower()
+                _, req_port = _parse_host_header(str(self.headers.get("Host") or ""))
+                try:
+                    orig_port = parsed_origin.port
+                except ValueError:
+                    orig_port = None
+                if (
+                    parsed_origin.scheme not in ("http", "https")
+                    or orig_host not in allowed_hosts
+                    or (req_port is not None and orig_port is not None and orig_port != req_port)
+                ):
+                    self.close_connection = True
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "拒绝跨源请求（Origin 不在本地回环白名单内）"},
+                    )
+                    return False
+
+            raw_ct = str(self.headers.get("Content-Type") or "").strip()
+            media_type = raw_ct.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Studio 写接口仅接受 Content-Type: application/json"},
+                )
+                return False
+
+            csrf_hdr = str(self.headers.get("X-Studio-CSRF") or "").strip()
+            if not state.verify_studio_csrf(csrf_hdr):
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "缺少或无效的 X-Studio-CSRF 令牌"},
+                )
+                return False
+
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
             if path == "/" or path == "/index.html":
-                self._send_file(_STATIC_DIR / "index.html")
+                if not self._require_allowed_host():
+                    return
+                self._send_index_html(_STATIC_DIR / "index.html")
                 return
             if path.startswith("/static/"):
                 rel = path[len("/static/") :]
@@ -1186,12 +1371,62 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/decks/live":
                 self._send_json(HTTPStatus.OK, state.get_live_decks())
                 return
+            if path.startswith("/api/studio/"):
+                if not self._require_allowed_host():
+                    return
+                if not self._require_auth_if_configured():
+                    return
+                handler_fn = studio_get_routes.get(path)
+                if handler_fn is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知路由：{path}"})
+                    return
+                try:
+                    qs = parse_qs(parsed.query or "", keep_blank_values=True)
+                    self._send_json(HTTPStatus.OK, handler_fn(qs))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                except Exception:
+                    req_id = uuid.uuid4().hex[:10]
+                    _LOGGER.exception("Studio GET 异常 [%s] %s", req_id, path)
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {
+                            "ok": False,
+                            "error": f"服务端内部异常（错误编号：{req_id}）",
+                            "request_id": req_id,
+                        },
+                    )
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知路由：{path}"})
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
             if not self._require_auth_if_configured():
+                return
+            if path.startswith("/api/studio/"):
+                if not self._require_studio_post_guards():
+                    return
+                handler_fn = studio_post_routes.get(path)
+                if handler_fn is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知路由：{path}"})
+                    return
+                try:
+                    payload = self._read_json_body()
+                    self._send_json(HTTPStatus.OK, handler_fn(payload))
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                except Exception:
+                    req_id = uuid.uuid4().hex[:10]
+                    _LOGGER.exception("Studio POST 异常 [%s] %s", req_id, path)
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {
+                            "ok": False,
+                            "error": f"服务端内部异常（错误编号：{req_id}）",
+                            "request_id": req_id,
+                        },
+                    )
                 return
             try:
                 payload = self._read_json_body()
@@ -1227,12 +1462,31 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
     return WorkbenchHandler
 
 
+class WorkbenchHTTPServer(ThreadingHTTPServer):
+    """带子进程与敏感内存状态自动清理的试炼台 HTTP 服务器。"""
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        wb_state: WorkbenchState,
+    ) -> None:
+        self.wb_state = wb_state
+        super().__init__(server_address, handler_cls)
+
+    def server_close(self) -> None:
+        try:
+            self.wb_state.shutdown()
+        finally:
+            super().server_close()
+
+
 def create_workbench_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     state: WorkbenchState | None = None,
     brain_token: str | None = None,
-) -> ThreadingHTTPServer:
+) -> WorkbenchHTTPServer:
     """创建本地中文 SVWB 人机对战与 AI 透视试炼台 HTTP 服务。"""
     wb_state = state or WorkbenchState()
     norm_host = str(host or "127.0.0.1").strip().lower()
@@ -1245,10 +1499,8 @@ def create_workbench_server(
             host,
             generated,
         )
-    handler_cls = _make_handler(wb_state)
-    server = ThreadingHTTPServer((host, int(port)), handler_cls)
-    server.wb_state = wb_state  # type: ignore[attr-defined]
-    return server
+    handler_cls = _make_handler(wb_state, bound_host=norm_host)
+    return WorkbenchHTTPServer((host, int(port)), handler_cls, wb_state)
 
 
 def main() -> None:
@@ -1261,7 +1513,7 @@ def main() -> None:
     srv = create_workbench_server(host=args.host, port=args.port, brain_token=args.brain_token)
     actual_host, actual_port = srv.server_address
     print(f"SVWB 本地中文 AI 试炼台已启动：http://{actual_host}:{actual_port}")
-    tok = srv.wb_state.get_brain_auth_token()  # type: ignore[attr-defined]
+    tok = srv.wb_state.get_brain_auth_token()
     if tok:
         print(f"写接口 / 远程大脑访问令牌（Authorization: Bearer / X-Brain-Token）：{tok}")
     try:
