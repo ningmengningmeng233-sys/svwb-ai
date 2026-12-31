@@ -81,6 +81,20 @@ CLIENT_COORD_PROFILES: dict[str, dict[str, tuple[float, float]]] = {
 }
 
 
+# 1920x1080 实机校准的 1~9 张收起态（右下角）手牌槽位 X 坐标表（保证 N=1..9 点击展开 100% 命中卡牌）
+_CALIBRATED_COMPACT_HAND_X_1080P: dict[int, tuple[int, ...]] = {
+    1: (1446,),
+    2: (1381, 1509),
+    3: (1320, 1446, 1573),
+    4: (1255, 1380, 1509, 1637),
+    5: (1200, 1323, 1445, 1567, 1689),
+    6: (1200, 1296, 1396, 1494, 1594, 1692),
+    7: (1200, 1279, 1361, 1443, 1525, 1606, 1688),
+    8: (1200, 1270, 1340, 1410, 1480, 1550, 1620, 1690),
+    9: (1199, 1258, 1318, 1381, 1441, 1503, 1565, 1626, 1689),
+}
+
+
 def _validate_override_mapping(
     overrides: Mapping[str, Any] | None,
     *,
@@ -281,6 +295,57 @@ class BoardCoordMapper:
         sy = int(round(self.origin_y + cy * self.active_h))
         return sx, sy
 
+    def hand_collapse_safe_point(self) -> tuple[int, int]:
+        """左侧水面无按钮安全空白区，点击可幂等收起已展开的手牌扇区。"""
+        return self.rel_to_screen(0.100, 0.500)
+
+    def hand_compact_slot(self, index: int, total_hand: int) -> tuple[int, int]:
+        """1~9 张右下角收起态手牌的实测命中坐标（保证 N=1..9 点击展开 100% 命中目标牌）。"""
+        n = max(1, min(9, int(total_hand)))
+        idx = max(0, min(n - 1, int(index)))
+        xs = _CALIBRATED_COMPACT_HAND_X_1080P[n]
+        rx = float(xs[idx]) / 1920.0
+        return self.rel_to_screen(rx, 0.925)
+
+    def hand_expand_hover_point(self) -> tuple[int, int]:
+        """SVWB 平时缩在右下角的手牌触发点（默认命中居中收起位 1446/1920）。"""
+        return self.rel_to_screen(1446.0 / 1920.0, 0.925)
+
+    def mode_drop_zone(self) -> tuple[int, int]:
+        """打出带【模式】选择卡牌时的左侧安全落点，避免松手位置挡住中间竖排模式条。"""
+        return self.rel_to_screen(0.220, 0.560)
+
+    def live_evolve_orb(self) -> tuple[int, int]:
+        """实测普通进化球拖拽起点（16:9 归一化 0.445, 0.720）。"""
+        return self._rel_override("evolve_orb", 0.445, 0.720)
+
+    def live_super_evolve_orb(self) -> tuple[int, int]:
+        """实测超进化球拖拽起点（16:9 归一化 0.556, 0.720）。"""
+        return self._rel_override("super_evolve_orb", 0.556, 0.720)
+
+    def amulet_activate_button(self) -> tuple[int, int]:
+        """护符启动（Act）点击场上护符后右侧浮层金色启动按钮坐标。"""
+        return self.rel_to_screen(0.820, 0.480)
+
+    def hand_slot_expanded(self, index: int, total_hand: int) -> tuple[int, int]:
+        """手牌展开状态下的实测精确坐标（国服 1920x1009 5张/8张双标尺实测：中心 rx=0.545、间距 min(0.105, 0.515/(N-1))、ry=0.905）。"""
+        n = max(1, min(9, int(total_hand)))
+        idx = max(0, min(n - 1, int(index)))
+        key = f"hand_slot_{idx}"
+        if self.overrides and key in self.overrides:
+            return self._rel_override(key, 0.545, 0.905)
+        if n == 1:
+            return self.rel_to_screen(0.545, 0.905)
+        step = min(0.105, 0.515 / float(n - 1))
+        offset = float(idx) - float(n - 1) * 0.5
+        rx = 0.545 + offset * step
+        ry = 0.905
+        return self.rel_to_screen(rx, ry)
+
+    def end_turn_confirm_button(self) -> tuple[int, int]:
+        """有剩余可用手牌时「确定结束回合吗？」二次确认弹窗的「结束」按钮坐标（实测 1140, 815）。"""
+        return self.rel_to_screen(0.600, 0.776)
+
     def hand_slot(self, index: int, total_hand: int) -> tuple[int, int]:
         """1～9 张扇形手牌动态居中坐标（严格单调递增，支持单槽覆盖）。"""
         n = max(1, min(9, int(total_hand)))
@@ -303,6 +368,30 @@ class BoardCoordMapper:
         x_1080 = 959.0 + float(math.trunc(227.0 * float(2 * idx + 1 - n) / 2.0))
         rx = x_1080 / 1920.0
         return self.rel_to_screen(rx, ry)
+
+    def live_ally_board_slot(self, index: int, total_units: int = 5) -> tuple[int, int]:
+        """国服实机标尺校准后的我方随从中心坐标（实测 1920x1009 卡牌区间 Y=490..655，中心 Y=575 / ry=0.540）。"""
+        n = max(1, min(5, int(total_units)))
+        idx = max(0, min(n - 1, int(index)))
+        return self._board_slot(idx, n, ry=0.540)
+
+    def live_opp_board_slot(self, index: int, total_units: int = 5) -> tuple[int, int]:
+        """国服实机标尺校准后的敌方随从中心坐标（实测 1920x1009 卡牌区间 Y=265..435，中心 Y=355 / ry=0.320）。"""
+        n = max(1, min(5, int(total_units)))
+        idx = max(0, min(n - 1, int(index)))
+        return self._board_slot(idx, n, ry=0.320)
+
+    def live_choice_slot(self, index: int, total_choices: int = 2) -> tuple[int, int]:
+        """SVWB 实机竖排金边【模式】条中心坐标（实测 X=0.600，2/3/4 选 1 纵向等距排列）。"""
+        n = max(2, min(4, int(total_choices or 2)))
+        idx = max(0, min(n - 1, int(index)))
+        presets: dict[int, tuple[float, ...]] = {
+            2: (0.448, 0.589),
+            3: (0.377, 0.518, 0.660),
+            4: (0.305, 0.440, 0.575, 0.710),
+        }
+        ys = presets.get(n, presets[2])
+        return self.rel_to_screen(0.600, ys[min(idx, len(ys) - 1)])
 
     def ally_board_slot(self, index: int, total_units: int = 5) -> tuple[int, int]:
         """我方场上 1～5 格动态居中随从/护符槽位坐标（1080p 实测 y=675，支持单槽覆盖）。"""

@@ -201,10 +201,13 @@ class RawFieldCardDict(TypedDict):
     keywords: list[str]
 
 
-class BattleViewMetaDict(TypedDict):
+class BattleViewMetaDict(TypedDict, total=False):
     is_my_turn: bool | None
     is_awaiting_choice: bool
     has_actionable: bool
+    can_attack_field_uids: set[int] | None
+    can_attack_leader_uids: set[int] | None
+    attacked_uids: set[int] | None
 
 
 class BattlePlayerStateDict(TypedDict):
@@ -1038,6 +1041,65 @@ class DynamicIl2CppReader:
             return self._arr_len(ptr) > 0
         return False
 
+    def _read_uid_set(self, ptr: int, limit: int = 64) -> set[int] | None:
+        """读取 `List<int>` / `Int32[]` / `ReadOnlyCollection<int>` / `List<CardMpo>` 中的卡牌 UniqueId 集合。"""
+        if not ptr:
+            return None
+        _k, cname = self.class_of(ptr)
+        arr_ptr = 0
+        n = -1
+        if cname == "List`1":
+            head = self._read(ptr, 0x20)
+            if not head:
+                return None
+            arr_ptr = struct.unpack_from("<Q", head, LIST_ITEMS)[0]
+            n = struct.unpack_from("<i", head, LIST_SIZE)[0]
+        elif cname == "ReadOnlyCollection`1":
+            inner = self._ptr(ptr + READONLY_LIST)
+            return self._read_uid_set(inner, limit=limit)
+        elif cname.endswith("[]"):
+            arr_ptr = ptr
+            n = self._arr_len(ptr)
+        else:
+            return None
+
+        if not 0 <= n <= limit:
+            return None
+        if n == 0:
+            return set()
+        if not arr_ptr:
+            return None
+        _ak, acname = self.class_of(arr_ptr)
+        if acname in ("Int32[]", "UInt32[]"):
+            raw = self._read(arr_ptr + ARR_DATA, n * 4)
+            if raw is None:
+                return None
+            return {int(x) for x in struct.unpack(f"<{n}i", raw)}
+        if acname in ("Int64[]", "UInt64[]"):
+            raw = self._read(arr_ptr + ARR_DATA, n * 8)
+            if raw is None:
+                return None
+            return {int(x) for x in struct.unpack(f"<{n}q", raw)}
+        if acname.endswith("[]"):
+            raw = self._read(arr_ptr + ARR_DATA, n * 8)
+            if raw is None:
+                return None
+            out: set[int] = set()
+            for obj_ptr in struct.unpack(f"<{n}Q", raw):
+                if not obj_ptr:
+                    continue
+                ok, _oname = self.class_of(obj_ptr)
+                if not ok:
+                    continue
+                of = self.fields(ok)
+                uoff = of.get("uniqueid")
+                if uoff is not None:
+                    uraw = self._read(obj_ptr + uoff, 4)
+                    if uraw:
+                        out.add(struct.unpack("<i", uraw)[0])
+            return out
+        return None
+
     def read_battle_view_meta(self, view_addr: int) -> BattleViewMetaDict:
         """从 `BattleViewServerData` 读取回合归属、选择态与可执行操作列表等元数据。"""
         _n, g, present = self.read_obj_fields(
@@ -1059,6 +1121,9 @@ class DynamicIl2CppReader:
                 "canevolvecards",
                 "cansuperevolvecards",
                 "canfusioncards",
+                "canattackfieldcards",
+                "canattackleadercards",
+                "attackedcards",
             ),
         )
 
@@ -1097,10 +1162,28 @@ class DynamicIl2CppReader:
                 "canfusioncards",
             )
         )
+        can_atk_field = (
+            self._read_uid_set(g("canattackfieldcards", "<Q"))
+            if "canattackfieldcards" in present
+            else None
+        )
+        can_atk_leader = (
+            self._read_uid_set(g("canattackleadercards", "<Q"))
+            if "canattackleadercards" in present
+            else None
+        )
+        attacked_uids = (
+            self._read_uid_set(g("attackedcards", "<Q"))
+            if "attackedcards" in present
+            else None
+        )
         return {
             "is_my_turn": is_my_turn,
             "is_awaiting_choice": is_awaiting_choice,
             "has_actionable": has_actionable,
+            "can_attack_field_uids": can_atk_field,
+            "can_attack_leader_uids": can_atk_leader,
+            "attacked_uids": attacked_uids,
         }
 
     def select_active_battle_view(

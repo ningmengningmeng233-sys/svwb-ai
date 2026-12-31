@@ -40,6 +40,7 @@ class LedgerSnapshot:
 class _SideTracker:
     seen_board_uids: set[int] = field(default_factory=set)
     board_uid_to_card: dict[int, tuple[int, str]] = field(default_factory=dict)
+    board_uid_born_turn: dict[int, int] = field(default_factory=dict)
     evolved_uids: set[int] = field(default_factory=set)
     hand_uid_to_card: dict[int, int] = field(default_factory=dict)
     hand_spellboost: dict[int, int] = field(default_factory=dict)
@@ -270,12 +271,24 @@ class MatchLedger:
                 tracker.seen_board_uids.add(fc.unique_id)
                 if kind == "unit" and ctype == "随从":
                     tracker.entered.append(base_cid)
+            if fc.unique_id not in tracker.board_uid_born_turn:
+                tracker.board_uid_born_turn[fc.unique_id] = int(turn)
             next_board_map[fc.unique_id] = (base_cid, kind)
 
             if fc.evolved or fc.super_evolved:
                 tracker.evolved_uids.add(fc.unique_id)
 
-            board_specs.append(self._format_board_card(fc, base_cid, kind))
+            born_this_turn = bool(fc.summoned_this_turn) or (
+                tracker.board_uid_born_turn.get(fc.unique_id) == int(turn)
+            )
+            board_specs.append(
+                self._format_board_card(
+                    fc,
+                    base_cid,
+                    kind,
+                    summoned_this_turn=born_this_turn,
+                )
+            )
 
         # 5. 已破坏随从 / 护符 & 墓场累加
         norm_destroyed = [self._norm(c, cls_id) for c in snap.destroyed_card_ids]
@@ -362,7 +375,12 @@ class MatchLedger:
         return side_dict
 
     def _format_board_card(
-        self, fc: RawFieldCard, base_cid: int, kind: str
+        self,
+        fc: RawFieldCard,
+        base_cid: int,
+        kind: str,
+        *,
+        summoned_this_turn: bool | None = None,
     ) -> dict[str, Any]:
         if kind == "amulet":
             return {
@@ -375,17 +393,53 @@ class MatchLedger:
             }
         hp = max(1, int(fc.hp))
         max_hp = max(int(fc.max_hp or hp), hp, 1)
-        return {
+        unit: dict[str, Any] = {
             "kind": "unit",
             "card": base_cid,
             "atk": max(0, int(fc.atk)),
             "hp": hp,
             "max_hp": max_hp,
-            "summoned_this_turn": bool(fc.summoned_this_turn),
+            "summoned_this_turn": bool(
+                fc.summoned_this_turn if summoned_this_turn is None else summoned_this_turn
+            ),
             "attacked": bool(fc.attacked),
             "evolved": bool(fc.evolved),
             "super_evolved": bool(fc.super_evolved),
         }
+        _KW_TO_SWB_RT = {
+            "storm": "疾驰",
+            "疾驰": "疾驰",
+            "rush": "突进",
+            "突进": "突进",
+            "ward": "守护",
+            "守护": "守护",
+            "bane": "必杀",
+            "必杀": "必杀",
+            "ambush": "潜行",
+            "潜行": "潜行",
+            "drain": "吸血",
+            "吸血": "吸血",
+            "barrier": "屏障",
+            "屏障": "屏障",
+            "intimidate": "威慑",
+            "威慑": "威慑",
+            "aura": "灵气",
+            "灵气": "灵气",
+            "cant_select": "灵气",
+        }
+        if fc.keywords:
+            mapped_kw: list[str] = []
+            for raw_k in fc.keywords:
+                cn_k = _KW_TO_SWB_RT.get(str(raw_k).strip().lower()) or _KW_TO_SWB_RT.get(str(raw_k).strip())
+                if cn_k and cn_k not in mapped_kw:
+                    mapped_kw.append(cn_k)
+            if mapped_kw:
+                unit["kw"] = mapped_kw
+        if fc.can_attack is not None:
+            unit["can_attack"] = bool(fc.can_attack)
+        if fc.leader_attack is not None:
+            unit["leader_attack"] = bool(fc.leader_attack)
+        return unit
 
     def _build_live_spec(
         self,

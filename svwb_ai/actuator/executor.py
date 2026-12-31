@@ -26,7 +26,7 @@ from svwb_ai.brain.router import (
 from svwb_ai.observer.ledger import LedgerSnapshot, MatchLedger
 
 _ALLOWED_BATTLE_LIFECYCLES = frozenset(
-    {"mulligan", "main", "opponent", "ended", "battle", "idle", "lobby", ""}
+    {"mulligan", "main", "opponent", "ended", "battle", "idle", "lobby", "unknown", ""}
 )
 
 
@@ -48,6 +48,8 @@ class ActuatorConfig:
     user_yield_pause_sec: float = 3.0
     client_profile: str = "cn_mumu"
     background_mode_enabled: bool = False
+    allow_mid_match: bool = False
+    expand_hand_before_play: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,8 +229,8 @@ class ActuatorController:
         if risk_acknowledged is not None:
             self.config.risk_acknowledged = bool(risk_acknowledged)
 
-        # Review Focus #4: 对局中途接入必须硬性拒绝，直到下一局 Mulligan 自动解锁
-        if ledger.mid_match_degraded:
+        # Review Focus #4: 对局中途接入必须硬性拒绝，直到下一局 Mulligan 自动解锁（除非显式开启私人房 allow_mid_match）
+        if ledger.mid_match_degraded and not self.config.allow_mid_match:
             self._is_enabled = False
             self.config.enabled = False
             msg = "当前为对局中途接入，缺少开局与前序记牌历史，已硬性锁定自动代打；请等待下一局开局换牌（Mulligan）后自动解锁"
@@ -284,7 +286,12 @@ class ActuatorController:
             return False
         return True
 
-    def _dispatch_click(self, screen_xy: tuple[int, int]) -> MouseMoveResult:
+    def _dispatch_click(
+        self,
+        screen_xy: tuple[int, int],
+        *,
+        hover_sec: float = 0.0,
+    ) -> MouseMoveResult:
         """统一点击路由：安全后台模式激活时将屏幕坐标换算为客户区坐标经 PostMessage 投递，否则走拟人键鼠。"""
         bg = self.background_controller
         if bg is not None and bool(getattr(bg, "is_active", False)):
@@ -296,12 +303,36 @@ class ActuatorController:
             cy = int(screen_xy[1]) - int(self.coords.client_top)
             ok = bool(bg.post_click(cx, cy))
             return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        if hover_sec > 0.0:
+            return self.mouse.click(screen_xy, hover_before_click_sec=hover_sec)
         return self.mouse.click(screen_xy)
+
+    def _dispatch_right_click(
+        self,
+        screen_xy: tuple[int, int],
+        *,
+        hover_sec: float = 0.0,
+    ) -> MouseMoveResult:
+        """统一右键点击路由（护符启动/取消弹窗等 Unity 右键交互）。"""
+        bg = self.background_controller
+        if bg is not None and bool(getattr(bg, "is_active", False)):
+            if self.mouse.is_emergency_stopped():
+                return MouseMoveResult(False, "emergency_stop", 0.0)
+            if self.mouse.is_paused:
+                return MouseMoveResult(False, "paused", 0.0)
+            cx = int(screen_xy[0]) - int(self.coords.client_left)
+            cy = int(screen_xy[1]) - int(self.coords.client_top)
+            ok = bool(bg.post_click(cx, cy, button="right"))
+            return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        return self.mouse.right_click(screen_xy, hover_before_click_sec=hover_sec)
 
     def _dispatch_drag(
         self,
         start_xy: tuple[int, int],
         end_xy: tuple[int, int],
+        *,
+        hold_sec: float | None = None,
+        settle_sec: float | None = None,
     ) -> MouseMoveResult:
         """统一拖拽路由：安全后台模式激活时换算为客户区坐标经 PostMessage 投递，否则走拟人贝塞尔拖拽。"""
         bg = self.background_controller
@@ -316,6 +347,13 @@ class ActuatorController:
             cy1 = int(end_xy[1]) - int(self.coords.client_top)
             ok = bool(bg.post_drag((cx0, cy0), (cx1, cy1)))
             return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        if hold_sec is not None or settle_sec is not None:
+            return self.mouse.drag(
+                start_xy,
+                end_xy,
+                hold_before_move_sec=hold_sec,
+                settle_before_release_sec=settle_sec,
+            )
         return self.mouse.drag(start_xy, end_xy)
 
     def dispatch_right_click_cancel(self) -> MouseMoveResult:
@@ -329,6 +367,8 @@ class ActuatorController:
             cy = int(sy) - int(self.coords.client_top)
             ok = bool(bg.post_click(cx, cy, button="right"))
             return MouseMoveResult(ok, "ok" if ok else "bg_post_failed", 0.0)
+        if self.config.expand_hand_before_play:
+            return self.mouse.right_click_cancel(self.coords.hand_collapse_safe_point())
         return self.mouse.right_click_cancel()
 
     def handle_reward_overlay(self) -> bool:
@@ -446,11 +486,86 @@ class ActuatorController:
                 pass
         self.mouse.stop_hotkey_listener()
 
+    def _dispatch_followup_choice(
+        self,
+        sub_aid: int,
+        sub_desc: dict[str, Any],
+        *,
+        total_hand: int,
+        total_ally: int,
+        total_opp: int,
+        post_play_hand_delta: int = 0,
+    ) -> MouseMoveResult:
+        """执行出牌/进化后的链式子选择（模式选择弹窗或场上/主战者/手牌指向目标，含 Unity 悬停高亮防抖）。"""
+        hover_dt = 0.12 if self.config.expand_hand_before_play else 0.0
+        opt = sub_desc.get("option") if isinstance(sub_desc.get("option"), dict) else {}
+        tgt = opt.get("target") if isinstance(opt.get("target"), dict) else {}
+        owner = str(tgt.get("owner") or "").lower()
+        zone = str(tgt.get("zone") or "").lower()
+        slot = tgt.get("slot")
+        if zone == "leader":
+            pt = self.coords.opp_leader() if owner == "opponent" else self.coords.ally_leader()
+            return self._dispatch_click(pt, hover_sec=hover_dt)
+        if zone == "board" and isinstance(slot, int):
+            if owner == "opponent":
+                pt = (
+                    self.coords.live_opp_board_slot(slot, total_opp)
+                    if self.config.expand_hand_before_play
+                    else self.coords.opp_board_slot(slot, total_opp)
+                )
+            else:
+                pt = (
+                    self.coords.live_ally_board_slot(slot, total_ally)
+                    if self.config.expand_hand_before_play
+                    else self.coords.ally_board_slot(slot, total_ally)
+                )
+            return self._dispatch_click(pt, hover_sec=hover_dt)
+        if zone == "hand" and owner == "self" and isinstance(slot, int):
+            eff_hand = max(1, int(total_hand) + int(post_play_hand_delta))
+            pt = (
+                self.coords.hand_slot_expanded(slot, eff_hand)
+                if self.config.expand_hand_before_play
+                else self.coords.hand_slot(slot, eff_hand)
+            )
+            return self._dispatch_click(pt, hover_sec=hover_dt)
+        oi = int(sub_desc.get("option_index", max(0, int(sub_aid) - CHOICE_OFFSET)))
+        oc = int(sub_desc.get("option_count", sub_desc.get("_real_option_count", 2)))
+        pt = (
+            self.coords.live_choice_slot(oi, oc)
+            if self.config.expand_hand_before_play
+            else self.coords.choice_slot(oi, oc)
+        )
+        return self._dispatch_click(pt, hover_sec=hover_dt)
+
+    def _compute_followup_wait_sec(
+        self,
+        follow_up_choices: list[tuple[int, dict[str, Any]]],
+        *,
+        played_cost: int = 0,
+    ) -> float:
+        """按出牌费用与子选择类型动态计算弹窗/入场动画等待时长（高费随从与选牌目标等待更充分）。"""
+        if not self.config.expand_hand_before_play:
+            return 0.45
+        has_hand_tgt = any(
+            str((((d or {}).get("option") or {}).get("target") or {}).get("zone") or "").lower() == "hand"
+            for _, d in follow_up_choices
+        )
+        has_board_tgt = any(
+            str((((d or {}).get("option") or {}).get("target") or {}).get("zone") or "").lower() in ("board", "leader")
+            for _, d in follow_up_choices
+        )
+        if played_cost >= 6 and (has_board_tgt or has_hand_tgt):
+            return 1.15
+        if has_hand_tgt:
+            return 0.95
+        return 0.80
+
     def _perform_ui_action(
         self,
         action_id: int,
         snap: LedgerSnapshot,
         action_desc: dict[str, Any] | None = None,
+        follow_up_choices: list[tuple[int, dict[str, Any]]] | None = None,
     ) -> MouseMoveResult:
         """将 swb-core action-112-v2 编码映射为 16:9 键鼠点击/拖拽序列。"""
         aid = int(action_id)
@@ -458,6 +573,7 @@ class ActuatorController:
         me = spec.get("me") or {}
         opp = spec.get("opp") or {}
         hand = me.get("hand") or []
+        hand_info = me.get("hand_info") or []
         ally_board = me.get("board") or []
         opp_board = opp.get("board") or []
         total_hand = max(1, len(hand))
@@ -465,46 +581,165 @@ class ActuatorController:
         total_opp = max(1, len(opp_board))
 
         if aid == END_TURN:
+            if self.config.expand_hand_before_play:
+                # 先点左侧空白收起可能遮挡回合结束钮的右侧详情浮层
+                mv_clear = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_clear.completed:
+                    return mv_clear
+                self._sleep(0.16)
+                return self._dispatch_click(self.coords.end_turn_button(), hover_sec=0.10)
             return self._dispatch_click(self.coords.end_turn_button())
 
         if aid == USE_EXTRA_PP:
-            return self._dispatch_click(self.coords.extra_pp_orb())
+            return self._dispatch_click(
+                self.coords.extra_pp_orb(),
+                hover_sec=0.12 if self.config.expand_hand_before_play else 0.0,
+            )
 
         if PLAY_OFFSET <= aid < ATTACK_OFFSET:
             hi = aid - PLAY_OFFSET
-            return self._dispatch_drag(
-                self.coords.hand_slot(hi, total_hand),
-                self.coords.board_play_drop_zone(),
+            played_cost = 0
+            if 0 <= hi < len(hand_info) and isinstance(hand_info[hi], dict):
+                try:
+                    played_cost = int(hand_info[hi].get("cost") or 0)
+                except (TypeError, ValueError):
+                    played_cost = 0
+            has_mode_fu = bool(
+                follow_up_choices
+                and any(
+                    str((d or {}).get("choice_kind") or "").lower() in ("mode", "generic")
+                    and not isinstance(((d or {}).get("option") or {}).get("target"), dict)
+                    for _, d in follow_up_choices
+                )
             )
+            if self.config.expand_hand_before_play:
+                mv_col = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_col.completed:
+                    return mv_col
+                self._sleep(0.14)
+                mv_exp = self._dispatch_click(self.coords.hand_compact_slot(hi, total_hand))
+                if not mv_exp.completed:
+                    return mv_exp
+                self._sleep(0.30)
+                start_pt = self.coords.hand_slot_expanded(hi, total_hand)
+                drop_pt = (
+                    self.coords.mode_drop_zone()
+                    if has_mode_fu
+                    else self.coords.board_play_drop_zone()
+                )
+            else:
+                start_pt = self.coords.hand_slot(hi, total_hand)
+                drop_pt = self.coords.board_play_drop_zone()
+            mv_root = self._dispatch_drag(start_pt, drop_pt)
+            if mv_root.completed and follow_up_choices:
+                self._sleep(self._compute_followup_wait_sec(follow_up_choices, played_cost=played_cost))
+                for sub_aid, sub_desc in follow_up_choices:
+                    mv_sub = self._dispatch_followup_choice(
+                        sub_aid,
+                        sub_desc,
+                        total_hand=total_hand,
+                        total_ally=total_ally,
+                        total_opp=total_opp,
+                        post_play_hand_delta=-1,
+                    )
+                    if not mv_sub.completed:
+                        return mv_sub
+                    self._sleep(0.35)
+            return mv_root
 
         if ATTACK_OFFSET <= aid < EVOLVE_OFFSET:
             rel = aid - ATTACK_OFFSET
             ai = rel // TARGETS_PER_ATTACKER
             ts = rel % TARGETS_PER_ATTACKER
-            start_pt = self.coords.ally_board_slot(ai, total_ally)
+            if self.config.expand_hand_before_play and ai == 0:
+                mv_clr = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_clr.completed:
+                    return mv_clr
+                self._sleep(0.12)
+            start_pt = (
+                self.coords.live_ally_board_slot(ai, total_ally)
+                if self.config.expand_hand_before_play
+                else self.coords.ally_board_slot(ai, total_ally)
+            )
             end_pt = (
                 self.coords.opp_leader()
                 if ts == 0
-                else self.coords.opp_board_slot(ts - 1, total_opp)
+                else (
+                    self.coords.live_opp_board_slot(ts - 1, total_opp)
+                    if self.config.expand_hand_before_play
+                    else self.coords.opp_board_slot(ts - 1, total_opp)
+                )
             )
+            if self.config.expand_hand_before_play and ts == 0:
+                return self._dispatch_drag(start_pt, end_pt, hold_sec=0.12, settle_sec=0.13)
             return self._dispatch_drag(start_pt, end_pt)
 
         if EVOLVE_OFFSET <= aid < CHOICE_OFFSET:
             bi = aid - EVOLVE_OFFSET
-            mv = self._dispatch_click(self.coords.evolve_orb())
-            if not mv.completed:
-                return mv
-            return self._dispatch_click(self.coords.ally_board_slot(bi, total_ally))
+            is_activate = isinstance(action_desc, dict) and str(action_desc.get("type") or "").lower() == "activate"
+            evo_pt = (
+                self.coords.live_ally_board_slot(bi, total_ally)
+                if self.config.expand_hand_before_play
+                else self.coords.ally_board_slot(bi, total_ally)
+            )
+            if is_activate:
+                if self.config.expand_hand_before_play:
+                    # SVWB PC 端护符启动：悬停后右键护符，再点右侧金色启动钮
+                    mv_a = self._dispatch_right_click(evo_pt, hover_sec=0.14)
+                    if not mv_a.completed:
+                        return mv_a
+                    self._sleep(0.35)
+                    mv_evo = self._dispatch_click(self.coords.amulet_activate_button(), hover_sec=0.12)
+                else:
+                    mv_evo = self._dispatch_click(evo_pt)
+            elif self.config.expand_hand_before_play:
+                # SVWB PC 端进化必须先清浮层，再从 EP 能量球长按拖拽至目标随从
+                mv_clr = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_clr.completed:
+                    return mv_clr
+                self._sleep(0.12)
+                mv_evo = self._dispatch_drag(
+                    self.coords.live_evolve_orb(),
+                    evo_pt,
+                    hold_sec=0.15,
+                    settle_sec=0.11,
+                )
+            else:
+                mv = self._dispatch_click(self.coords.evolve_orb())
+                if not mv.completed:
+                    return mv
+                mv_evo = self._dispatch_click(evo_pt)
+            if mv_evo.completed and follow_up_choices:
+                self._sleep(0.85 if self.config.expand_hand_before_play else 0.55)
+                for sub_aid, sub_desc in follow_up_choices:
+                    mv_sub = self._dispatch_followup_choice(
+                        sub_aid,
+                        sub_desc,
+                        total_hand=total_hand,
+                        total_ally=total_ally,
+                        total_opp=total_opp,
+                    )
+                    if not mv_sub.completed:
+                        return mv_sub
+                    self._sleep(0.35)
+            return mv_evo
 
         if CHOICE_OFFSET <= aid < GRAVEYARD_PREV_PAGE:
             ci = aid - CHOICE_OFFSET
             if snap.phase == "mulligan":
-                # 4-bit 换牌掩码：逐一点选要换掉的起手牌，再点确定按钮
+                # 4-bit 换牌掩码：实机模式向上拖入「交换」框，模拟模式保持点击兼容，最后点「决定」
                 for slot_idx in range(4):
                     if (ci >> slot_idx) & 1:
-                        mv = self._dispatch_click(self.coords.mulligan_slot(slot_idx))
+                        pt = self.coords.mulligan_slot(slot_idx)
+                        if self.config.expand_hand_before_play:
+                            drop_pt = (pt[0], int(round(self.coords.origin_y + 0.305 * self.coords.active_h)))
+                            mv = self._dispatch_drag(pt, drop_pt)
+                        else:
+                            mv = self._dispatch_click(pt)
                         if not mv.completed:
                             return mv
+                        if self.config.expand_hand_before_play:
+                            self._sleep(0.15)
                 return self._dispatch_click(self.coords.mulligan_confirm_button())
             # 根据动作语义判断指向目标：场上敌方/我方随从或敌方主战者优先点真实棋盘槽位
             if isinstance(action_desc, dict):
@@ -534,30 +769,134 @@ class ActuatorController:
             rel = aid - MODE_PLAY_OFFSET
             hi = rel // MAX_SPECIAL_MODES
             mode_slot = rel % MAX_SPECIAL_MODES
-            is_fusion = isinstance(action_desc, dict) and str(action_desc.get("kind", "")).lower() in ("fusion", "fuse")
-            mv = self._dispatch_click(self.coords.hand_slot(hi, total_hand))
+            is_fusion = isinstance(action_desc, dict) and (
+                str(action_desc.get("kind", "")).lower() in ("fusion", "fuse")
+                or str(action_desc.get("mode", "")).lower() in ("fusion", "fuse")
+                or str(action_desc.get("mode_type", "")).lower() in ("fusion", "fuse")
+                or str(action_desc.get("type", "")).lower() == "begin_fusion"
+            )
+            if self.config.expand_hand_before_play and not is_fusion:
+                # 激奏/结晶/爆能强化：在 SVWB PC 端同样通过展开手牌并拖拽至战场触发，若有竖排模式窗再点对应条目
+                mv_col = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_col.completed:
+                    return mv_col
+                self._sleep(0.14)
+                mv_exp = self._dispatch_click(self.coords.hand_compact_slot(hi, total_hand))
+                if not mv_exp.completed:
+                    return mv_exp
+                self._sleep(0.30)
+                start_pt = self.coords.hand_slot_expanded(hi, total_hand)
+                drop_pt = (
+                    self.coords.mode_drop_zone()
+                    if follow_up_choices
+                    else self.coords.board_play_drop_zone()
+                )
+                mode_cost = 0
+                if isinstance(action_desc, dict):
+                    try:
+                        mode_cost = int(action_desc.get("mode_cost") or 0)
+                    except (TypeError, ValueError):
+                        mode_cost = 0
+                mv_root = self._dispatch_drag(start_pt, drop_pt)
+                if mv_root.completed and follow_up_choices:
+                    self._sleep(self._compute_followup_wait_sec(follow_up_choices, played_cost=mode_cost))
+                    for sub_aid, sub_desc in follow_up_choices:
+                        mv_sub = self._dispatch_followup_choice(
+                            sub_aid,
+                            sub_desc,
+                            total_hand=total_hand,
+                            total_ally=total_ally,
+                            total_opp=total_opp,
+                            post_play_hand_delta=-1,
+                        )
+                        if not mv_sub.completed:
+                            return mv_sub
+                        self._sleep(0.35)
+                return mv_root
+            if self.config.expand_hand_before_play:
+                mv_col = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_col.completed:
+                    return mv_col
+                self._sleep(0.14)
+                mv_exp = self._dispatch_click(self.coords.hand_compact_slot(hi, total_hand))
+                if not mv_exp.completed:
+                    return mv_exp
+                self._sleep(0.30)
+            mv = self._dispatch_click(
+                self.coords.hand_slot_expanded(hi, total_hand)
+                if self.config.expand_hand_before_play
+                else self.coords.hand_slot(hi, total_hand),
+                hover_sec=0.10 if self.config.expand_hand_before_play else 0.0,
+            )
             if not mv.completed:
                 return mv
             if is_fusion:
-                mv2 = self._dispatch_click(self.coords.fusion_button())
+                mv2 = self._dispatch_click(
+                    self.coords.fusion_button(),
+                    hover_sec=0.10 if self.config.expand_hand_before_play else 0.0,
+                )
                 if not mv2.completed:
                     return mv2
                 mat_slot = action_desc.get("material_slot") if isinstance(action_desc, dict) else None
+                if mat_slot is None and follow_up_choices:
+                    fu_tgt = ((follow_up_choices[0][1].get("option") or {}).get("target") or {})
+                    if isinstance(fu_tgt, dict) and isinstance(fu_tgt.get("slot"), int):
+                        mat_slot = int(fu_tgt["slot"])
                 if isinstance(mat_slot, int):
-                    mv_m = self._dispatch_click(self.coords.hand_slot(mat_slot, total_hand))
+                    mv_m = self._dispatch_click(
+                        self.coords.hand_slot_expanded(mat_slot, total_hand)
+                        if self.config.expand_hand_before_play
+                        else self.coords.hand_slot(mat_slot, total_hand),
+                        hover_sec=0.10 if self.config.expand_hand_before_play else 0.0,
+                    )
                     if not mv_m.completed:
                         return mv_m
                 # 800ms 融合确认防抖：等待融合动画展开后再点击实测确认钮 (1150, 838)
                 self._sleep(max(0.0, float(self.config.fusion_confirm_delay_sec)))
-                return self._dispatch_click(self.coords.fusion_confirm_button())
+                return self._dispatch_click(
+                    self.coords.fusion_confirm_button(),
+                    hover_sec=0.10 if self.config.expand_hand_before_play else 0.0,
+                )
             return self._dispatch_click(self.coords.mode_button(mode_slot))
 
         if SUPER_EVOLVE_OFFSET <= aid < USE_EXTRA_PP:
             bi = aid - SUPER_EVOLVE_OFFSET
-            mv = self._dispatch_click(self.coords.super_evolve_orb())
-            if not mv.completed:
-                return mv
-            return self._dispatch_click(self.coords.ally_board_slot(bi, total_ally))
+            sevo_pt = (
+                self.coords.live_ally_board_slot(bi, total_ally)
+                if self.config.expand_hand_before_play
+                else self.coords.ally_board_slot(bi, total_ally)
+            )
+            if self.config.expand_hand_before_play:
+                # SVWB PC 端超进化先清浮层，再从 SEP 能量球长按拖拽至目标随从
+                mv_clr = self._dispatch_click(self.coords.hand_collapse_safe_point())
+                if not mv_clr.completed:
+                    return mv_clr
+                self._sleep(0.12)
+                mv_sevo = self._dispatch_drag(
+                    self.coords.live_super_evolve_orb(),
+                    sevo_pt,
+                    hold_sec=0.15,
+                    settle_sec=0.11,
+                )
+            else:
+                mv = self._dispatch_click(self.coords.super_evolve_orb())
+                if not mv.completed:
+                    return mv
+                mv_sevo = self._dispatch_click(sevo_pt)
+            if mv_sevo.completed and follow_up_choices:
+                self._sleep(0.85 if self.config.expand_hand_before_play else 0.55)
+                for sub_aid, sub_desc in follow_up_choices:
+                    mv_sub = self._dispatch_followup_choice(
+                        sub_aid,
+                        sub_desc,
+                        total_hand=total_hand,
+                        total_ally=total_ally,
+                        total_opp=total_opp,
+                    )
+                    if not mv_sub.completed:
+                        return mv_sub
+                    self._sleep(0.35)
+            return mv_sevo
 
         return MouseMoveResult(False, "unsupported_action", 0.0)
 
@@ -570,10 +909,11 @@ class ActuatorController:
         lifecycle: str | None = None,
         lifecycle_fn: Callable[[], str] | None = None,
         action_desc: dict[str, Any] | None = None,
+        follow_up_choices: list[tuple[int, dict[str, Any]]] | None = None,
     ) -> ExecutionResult:
         """执行单步 UI 动作并轮询回读状态：2.5s 未推进自动右键取消，遇 unknown_modal 熔断，F12 50ms 急停。"""
         t0 = self._clock()
-        if snap_before.mid_match_degraded:
+        if snap_before.mid_match_degraded and not self.config.allow_mid_match:
             self.disable("对局中途接入降级态，已硬性锁定自动代打")
             return ExecutionResult(
                 status="locked_out",
@@ -609,7 +949,12 @@ class ActuatorController:
                     elapsed_ms=(self._clock() - t0) * 1000.0,
                 )
 
-        mv = self._perform_ui_action(action_id, snap_before, action_desc=action_desc)
+        mv = self._perform_ui_action(
+            action_id,
+            snap_before,
+            action_desc=action_desc,
+            follow_up_choices=follow_up_choices,
+        )
         if not mv.completed:
             if mv.reason == "emergency_stop":
                 self.on_emergency_stop()
@@ -670,10 +1015,17 @@ class ActuatorController:
 
         for attempt in range(max_attempts):
             if attempt > 0:
-                mv_retry = self._perform_ui_action(aid_int, snap_before, action_desc=action_desc)
+                mv_retry = self._perform_ui_action(
+                    aid_int,
+                    snap_before,
+                    action_desc=action_desc,
+                    follow_up_choices=follow_up_choices,
+                )
                 if not mv_retry.completed:
                     break
-            deadline = self._clock() + wait_sec
+            attempt_start = self._clock()
+            deadline = attempt_start + wait_sec
+            end_turn_confirmed = False
             while True:
                 if self.mouse.is_emergency_stopped():
                     self.on_emergency_stop()
@@ -683,6 +1035,15 @@ class ActuatorController:
                         message_cn="轮询期间触发 F12 急停，已立即停机",
                         elapsed_ms=(self._clock() - t0) * 1000.0,
                     )
+                if (
+                    aid_int == END_TURN
+                    and self.config.expand_hand_before_play
+                    and not end_turn_confirmed
+                    and (self._clock() - attempt_start) >= 0.65
+                    and (snap_next is None or snap_next.phase == "main")
+                ):
+                    end_turn_confirmed = True
+                    self._dispatch_click(self.coords.end_turn_confirm_button(), hover_sec=0.10)
 
                 polled = poll_snapshot_fn()
                 snap_next, polled_lc = _extract_lifecycle(polled)
@@ -697,7 +1058,7 @@ class ActuatorController:
                     )
 
                 if snap_next is not None:
-                    if snap_next.mid_match_degraded:
+                    if snap_next.mid_match_degraded and not self.config.allow_mid_match:
                         self.disable("检测到中途接入降级态，自动锁定")
                         return ExecutionResult(
                             status="locked_out",

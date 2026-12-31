@@ -460,12 +460,20 @@ class HumanMouseDriver:
 
         return MouseMoveResult(True, "ok", (self._clock() - t0) * 1000.0)
 
-    def click(self, target: tuple[int, int]) -> MouseMoveResult:
-        """拟人移动并左键点击目标坐标。"""
+    def click(
+        self,
+        target: tuple[int, int],
+        *,
+        hover_before_click_sec: float = 0.0,
+    ) -> MouseMoveResult:
+        """拟人移动并左键点击目标坐标（可选悬停等待 Unity PointerEnter 高亮）。"""
         t0 = self._clock()
         mv = self.move_to(target)
         if not mv.completed:
             return mv
+        if hover_before_click_sec > 0.0:
+            if not self._sleep_interruptible(float(hover_before_click_sec)):
+                return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
         if self.is_emergency_stopped():
             return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
         self.backend.send_left_down()
@@ -475,7 +483,37 @@ class HumanMouseDriver:
         self.backend.send_left_up()
         return MouseMoveResult(True, "ok", (self._clock() - t0) * 1000.0)
 
-    def drag(self, start: tuple[int, int], end: tuple[int, int]) -> MouseMoveResult:
+    def right_click(
+        self,
+        target: tuple[int, int],
+        *,
+        hover_before_click_sec: float = 0.0,
+    ) -> MouseMoveResult:
+        """拟人移动并右键点击目标坐标（用于护符启动等 Unity 右键交互）。"""
+        t0 = self._clock()
+        mv = self.move_to(target)
+        if not mv.completed:
+            return mv
+        if hover_before_click_sec > 0.0:
+            if not self._sleep_interruptible(float(hover_before_click_sec)):
+                return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
+        if self.is_emergency_stopped():
+            return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
+        self.backend.send_right_down()
+        if not self._sleep_interruptible(self._rng.uniform(0.030, 0.055)):
+            self.backend.send_right_up()
+            return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
+        self.backend.send_right_up()
+        return MouseMoveResult(True, "ok", (self._clock() - t0) * 1000.0)
+
+    def drag(
+        self,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        *,
+        hold_before_move_sec: float | None = None,
+        settle_before_release_sec: float | None = None,
+    ) -> MouseMoveResult:
         """拟人移动至 start 按下左键并贝塞尔拖拽至 end 释放（异常中断时确保抬起左键）。"""
         t0 = self._clock()
         mv1 = self.move_to(start)
@@ -484,20 +522,37 @@ class HumanMouseDriver:
         if self.is_emergency_stopped():
             return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
 
+        hold_dt = (
+            float(hold_before_move_sec)
+            if hold_before_move_sec is not None
+            else self._rng.uniform(0.06, 0.09)
+        )
+        settle_dt = (
+            float(settle_before_release_sec)
+            if settle_before_release_sec is not None
+            else self._rng.uniform(0.05, 0.08)
+        )
+
         self.backend.send_left_down()
         try:
-            if not self._sleep_interruptible(self._rng.uniform(0.03, 0.06)):
+            if not self._sleep_interruptible(hold_dt):
                 return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
             mv2 = self.move_to(end)
             if not mv2.completed:
                 return mv2
+            if not self._sleep_interruptible(settle_dt):
+                return MouseMoveResult(False, "emergency_stop", (self._clock() - t0) * 1000.0)
             return MouseMoveResult(True, "ok", (self._clock() - t0) * 1000.0)
         finally:
             self.backend.send_left_up()
 
-    def right_click_cancel(self, pos: tuple[int, int] | None = None) -> None:
-        """发送一次右键点击，取消卡住的融合/选目标弹窗并退回主阶段空闲态。"""
+    def right_click_cancel(self, pos: tuple[int, int] | None = None) -> MouseMoveResult:
+        """发送一次右键点击，取消卡住的融合/模式/选目标弹窗并退回主阶段空闲态。"""
+        t0 = self._clock()
         if pos is not None:
             self.backend.send_move_abs(pos[0], pos[1])
+            self._sleep_interruptible(0.03)
         self.backend.send_right_down()
+        self._sleep_interruptible(0.035)
         self.backend.send_right_up()
+        return MouseMoveResult(True, "ok", (self._clock() - t0) * 1000.0)

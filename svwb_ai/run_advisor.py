@@ -135,6 +135,61 @@ def build_ranked_candidates(decision: BrainDecision, phase: str) -> list[int]:
     return ranked
 
 
+def _extract_follow_up_choices(
+    game: Any,
+    root_aid: int,
+    decision: Any,
+) -> list[tuple[int, dict[str, Any]]]:
+    """当 root_aid 在引擎内触发模式/目标子选择（45..76）时，提取大脑规划好的后续选择序列。"""
+    if game is None:
+        return []
+    try:
+        sim = game.clone_game()
+        dp0 = sim.decision_player
+        sim.step(int(root_aid))
+    except Exception:
+        return []
+    planned = [int(s.action_id) for s in (getattr(decision, "steps_cn", None) or [])]
+    planned_tail = planned[1:] if (planned and planned[0] == int(root_aid)) else []
+    tail_idx = 0
+    out: list[tuple[int, dict[str, Any]]] = []
+    for _ in range(4):
+        if sim.terminated or sim.decision_player != dp0:
+            break
+        legals = [int(a) for a in sim.legal_actions()]
+        if not legals or not all(45 <= a < 79 for a in legals):
+            break
+        real_opt_cnt = 0
+        for a in legals:
+            d_cnt = _describe_action_safe(sim, a) or {}
+            if d_cnt.get("choice_kind") not in ("cancel", "confirm"):
+                real_opt_cnt += 1
+        picked: int | None = None
+        if tail_idx < len(planned_tail) and planned_tail[tail_idx] in legals:
+            picked = planned_tail[tail_idx]
+            tail_idx += 1
+        else:
+            for a in legals:
+                d_probe = _describe_action_safe(sim, a) or {}
+                if d_probe.get("choice_kind") not in ("cancel",):
+                    picked = a
+                    break
+            if picked is None:
+                picked = legals[0]
+        desc = dict(_describe_action_safe(sim, picked) or {})
+        if desc.get("choice_kind") in ("cancel", "confirm"):
+            break
+        if real_opt_cnt >= 2:
+            desc.setdefault("_real_option_count", real_opt_cnt)
+            desc.setdefault("option_count", real_opt_cnt)
+        out.append((picked, desc))
+        try:
+            sim.step(int(picked))
+        except Exception:
+            break
+    return out
+
+
 def _describe_action_safe(game: Any, action_id: int) -> dict[str, Any] | None:
     """同时兼容模块函数 `swb_core.describe_action(game, aid)` 与实例方法 `game.describe_action(aid)`。"""
     if game is None:
@@ -184,6 +239,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8765, help="本地试炼台端口")
     parser.add_argument("--deck", default=None, help="己方卡组 ID（如 dragon_ramp）或国服/BYD1 卡组码")
     parser.add_argument("--headless", action="store_true", help="无头模式运行悬浮窗（不创建 GUI）")
+    parser.add_argument("--hide-hud", action="store_true", help="隐藏桌面置顶悬浮窗（保留实机读盘、网页总控台与自动代打）")
+    parser.add_argument("--allow-mid-match", action="store_true", help="允许私人房中途接入直接代打（跳过 mid_match_degraded 锁）")
     parser.add_argument("--no-overlay", action="store_true", help="仅启动本地试炼台，不启动悬浮窗")
     parser.add_argument("--poll-ms", type=int, default=120, help="内存轮询间隔（毫秒）")
     parser.add_argument("--once", action="store_true", help="执行单次刷新后退出（用于冒烟检查）")
@@ -646,6 +703,8 @@ def run_advisor_loop(
     port: int = 8765,
     deck: str | None = None,
     headless: bool = False,
+    hide_hud: bool = False,
+    allow_mid_match: bool = False,
     no_overlay: bool = False,
     poll_ms: int = 120,
     once: bool = False,
@@ -677,6 +736,8 @@ def run_advisor_loop(
     deck_cards = _resolve_initial_deck(deck)
     ledger = MatchLedger(deck_list=deck_cards)
     actuator = ActuatorController()
+    actuator.config.allow_mid_match = bool(allow_mid_match)
+    actuator.config.expand_hand_before_play = not bool(headless)
     if coord_overrides:
         actuator.coords = actuator.coords.with_overrides(coord_overrides)
     router = BrainRouter()
@@ -761,12 +822,13 @@ def run_advisor_loop(
         verify_timeout_sec=4.0,
     )
     view_model = AdvisorViewModel()
-    overlay = ShadowAdvisorOverlay(view_model=view_model, headless=headless)
+    overlay_headless = bool(headless or hide_hud)
+    overlay = ShadowAdvisorOverlay(view_model=view_model, headless=overlay_headless)
     overlay_layout_path = Path(__file__).resolve().parents[1] / "data" / "overlay_layout.json"
     multi_overlay = MultiWindowOverlayManager(
-        headless=headless,
+        headless=overlay_headless,
         master=getattr(overlay, "_root", None),
-        layout_path=None if once else overlay_layout_path,
+        layout_path=None if (once or overlay_headless) else overlay_layout_path,
     )
     wb_state.attach_multi_overlay(multi_overlay)
     last_mpo_timeline_try = 0.0
@@ -832,6 +894,20 @@ def run_advisor_loop(
                         if active_hwnd:
                             rect_follower.poll_once()
                             last_rect_sync = now
+                    if reader.dynamic_reader is not None:
+                        print("[AI] 正在一次性预热对局类内存地址缓存（约 30 秒，后续每局秒连）...", flush=True)
+                        try:
+                            reader.dynamic_reader.find_classes(
+                                ("BattleViewServerData", "BattleStatePlayerMpo"),
+                                max_scan_bytes=8192 * 1024 * 1024,
+                                deadline=time.monotonic() + 60.0,
+                            )
+                            print(
+                                f"[AI] 类地址预热完成：{sorted(reader.dynamic_reader.klass.keys())}",
+                                flush=True,
+                            )
+                        except Exception as exc:
+                            _LOGGER.warning("预热对局类地址跳过：%s", exc)
 
             # 1.5 500ms 动态窗口尺寸与位置跟随（含窗口失焦/最小化恢复后的定期重绑）
             if not headless and reader.session is not None:
@@ -875,7 +951,8 @@ def run_advisor_loop(
                 and (force_rescan or (now - last_scan_try >= 3.0))
             ):
                 last_scan_try = now
-                if reader.discover_battle_roots(max_scan_mb=256, timeout_sec=1.5):
+                if reader.discover_battle_roots(max_scan_mb=8192, timeout_sec=60.0):
+                    print("[AI] 已成功定位实时对局内存根指针，开始读盘！", flush=True)
                     frame = reader.read_frame()
                     match_result_recorded = update_battle_lifecycle_state(
                         frame,
@@ -913,7 +990,7 @@ def run_advisor_loop(
             else:
                 snap = ledger.ingest_frame(frame)
 
-                if snap.mid_match_degraded and actuator.is_enabled:
+                if snap.mid_match_degraded and actuator.is_enabled and not allow_mid_match:
                     actuator.disable("检测到中途接入降级态，自动锁定只读参谋")
 
                 decision = None
@@ -965,12 +1042,19 @@ def run_advisor_loop(
                                 if chosen_aid == decision.recommended_action
                                 else _describe_action_safe(last_game, chosen_aid)
                             )
-                            actuator.execute_single_action_closed_loop(
+                            follow_ups = _extract_follow_up_choices(last_game, chosen_aid, decision)
+                            exec_res = actuator.execute_single_action_closed_loop(
                                 chosen_aid,
                                 snap,
                                 _poll_latest_snap,
                                 lifecycle=snap.phase,
                                 action_desc=chosen_desc,
+                                follow_up_choices=follow_ups,
+                            )
+                            fu_tag = f" +choices={[f[0] for f in follow_ups]}" if follow_ups else ""
+                            print(
+                                f"[AI] T{snap.turn} {snap.phase} act={chosen_aid}{fu_tag} ({chosen_desc}) -> {exec_res.status}: {exec_res.message_cn}",
+                                flush=True,
                             )
 
             overlay.render(state)
@@ -1013,6 +1097,8 @@ def main(argv: list[str] | None = None) -> None:
         port=args.port,
         deck=args.deck,
         headless=args.headless,
+        hide_hud=args.hide_hud,
+        allow_mid_match=args.allow_mid_match,
         no_overlay=args.no_overlay,
         poll_ms=args.poll_ms,
         once=args.once,

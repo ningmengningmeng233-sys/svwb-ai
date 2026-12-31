@@ -80,6 +80,8 @@ class RawFieldCard:
     evidence: int = 0  # BattleFieldCardMpo.<Evidence>k__BackingField (信仰/线索等计数)
     barrier: int | None = None
     keywords: list[str] = dc_field(default_factory=list)
+    can_attack: bool | None = None
+    leader_attack: bool | None = None
 
 
 @dataclass(slots=True)
@@ -1512,6 +1514,17 @@ class DualClientReader:
             return None
 
         me_snap = self._dict_to_player_snapshot(me_state)
+        can_atk_field = view_meta.get("can_attack_field_uids")
+        can_atk_leader = view_meta.get("can_attack_leader_uids")
+        attacked_uids = view_meta.get("attacked_uids")
+        for fc in me_snap.field:
+            if attacked_uids is not None and fc.unique_id in attacked_uids:
+                fc.attacked = True
+            if can_atk_field is not None or can_atk_leader is not None:
+                cf = can_atk_field or set()
+                cl = can_atk_leader or set()
+                fc.can_attack = (fc.unique_id in cf) or (fc.unique_id in cl)
+                fc.leader_attack = fc.unique_id in cl
         opp_snap = (
             self._dict_to_player_snapshot(opp_state)
             if opp_state is not None
